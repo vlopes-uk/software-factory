@@ -48,13 +48,16 @@ Run `gh pr view <n> --repo <repo> --json comments,reviews,headRefOid` and look f
    - **api:** `dotnet build -warnaserror -v q -clp:ErrorsOnly`, `dotnet format --verify-no-changes -v q`, `dotnet list package --vulnerable`, and `dotnet test --no-build --nologo -v q --logger "console;verbosity=minimal" --filter "<filter>"`. The filter is `FullyQualifiedName~<Feature namespace>` for every feature namespace the PR touches, plus the guard tests `ContractConformanceTests`, `AuthorizationTests` and `BodyBindingTests` (or this repo's equivalents). If the PR changes shared code (`Program.cs`, DI, shared types, test fixtures), widen to the test namespaces that use it, not to the whole suite.
    - **web:** `npm ci --no-audit --no-fund --loglevel=error`, `npm run lint -- --quiet`, `npm run typecheck`, `npm run i18n:check`, `npx vitest related --run --maxWorkers=3 --reporter=dot <changed source files>`, `npx vitest run --maxWorkers=3 --reporter=dot <changed test files>`, `npm run build --silent`, `npx playwright test <the PR's spec files> --reporter=line` (where the environment allows), `npm audit --omit=dev --audit-level=high`. If the PR changes shared code (test setup, `src/mocks/**`, `src/app/**`, `src/components/`), widen to the folders that import it, not to the whole suite.
    - Read failures only; never paste whole logs. On failure, use `| tail -n 60` or `grep -A 20` on the error.
-3. **CI is the full-suite evidence.** Wait for the PR's checks: `gh pr checks <n> --repo <repo> --watch --interval 60`. Give the Bash call its maximum timeout (10 minutes); if it's cut off before the checks finish, run it again, up to about **40 minutes in total**.
-   - Then `gh pr checks <n> --repo <repo> --json name,bucket,link`. A repo's CI may be one test job (`build-test`) or several that run in parallel (for example `unit`, `integration`, `checks`, `e2e`). Treat every failed or cancelled job except `wake-runner` and the deploy jobs as a test job. Its `link` contains `/actions/runs/<run id>/`, and one run holds all of its jobs. Read only its failures: `gh run view <run id> --repo <repo> --log-failed | tail -n 150` (or `grep -B 5 -A 25` on `Failed`, `FAIL`, `Error`).
-   - Classify **each** failure:
-     - **Real:** an assertion failure (expected vs actual, a wrong status code, a contract mismatch) caused by this PR's change. The verdict is **CHANGES REQUESTED**; quote the test name and the error under Required changes.
-     - **Load:** a timeout (`Test timed out in 5000ms`, `TaskCanceledException`, `Timeout`), a timing-sensitive test, or the job cancelled at its time limit (`exceeded the maximum execution time`). Note it under Checks run and ask for a re-run of the failed jobs. This is **not a blocker by itself**.
-     - If you can't tell, run that one test locally with a filter: if it passes, treat the CI failure as load; if it fails, it's real.
-   - **CI not finished after ~40 minutes:** give the verdict from your own checks, with a clear `CI: pending` note.
+3. **CI is the full-suite evidence.** Use the gate, which waits and classifies by script; never poll `gh pr checks` or read run logs yourself.
+   - If your prompt gives `CI: CI PASSED <sha>`, `CI LOAD <sha>` or `CI REAL <sha>` (with its failure lines) and `<sha>` is the start of the PR's current head sha, use it as it is.
+   - Otherwise run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" ci wait <repo> <n>` with the Bash call at its maximum timeout (10 minutes). On `CI PENDING` or `CI RERUN`, run it again, up to about **40 minutes in total**.
+   - Map its verdict to the review's `CI:` line:
+     - `CI PASSED` → `CI: passed`.
+     - `CI REAL` → `CI: failed (real)`, and the verdict is **CHANGES REQUESTED**: list each indented failure line (test name and error) under Required changes. If a line looks like a timing problem rather than this PR's change, run that one test locally with a filter: if it passes, say so next to it.
+     - `CI LOAD` → `CI: failed (load only: re-run needed)`. Not a blocker by itself.
+     - `CI FORMAT` → `CI: failed (format)`: a required change ("format/lint: run the formatter"); `/factory:build` fixes it by script.
+     - `CI PENDING` after ~40 minutes → `CI: pending`: give the verdict from your own checks, with a clear note.
+     - `CI NONE` or `CI UNAVAILABLE` → `CI: not checked (<reason>)`.
 4. **Acceptance criteria.** For each AC and mapped test case: is there a test that would fail if the AC broke? Does the code meet it? Mark it ✅, ⚠️ (partial or weakly tested) or ❌.
 5. **Contract.** For api PRs: do the routes, status codes, schemas and problem+json errors match `openapi.yaml`, and does the conformance test cover the new operations? For web PRs: are the types generated from the contract (not hand-written), and do the MSW mocks match the contract?
 6. **Stack conventions** from the profile:
@@ -94,7 +97,7 @@ Post one review with `gh pr review <n> --repo <repo> --comment --body-file <file
 ```
 ## QA verdict: PASSED | CHANGES REQUESTED
 Reviewed commit: <full head sha> · Mode: full review | re-check since <old sha short>
-CI: passed | failed (real) | failed (load only: re-run needed) | pending
+CI: passed | failed (real) | failed (load only: re-run needed) | failed (format) | pending | not checked (<reason>)
 | AC / Test case | Status | Evidence |
 ### Checks run
 (local: checks + affected tests, with what was run; full suite: CI, with each failure classified real or load)

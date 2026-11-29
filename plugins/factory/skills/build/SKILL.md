@@ -5,7 +5,7 @@ disable-model-invocation: true
 model: sonnet
 arguments: target extra
 argument-hint: "next | story S-NN | <api#N | web#N | owner/repo#N> [fix | no-qa]"
-allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue view *) Bash(gh pr list *) Bash(gh pr view *) Bash(gh pr checks *) Bash(gh run view *) Bash(git -C *)
+allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue view *) Bash(gh pr list *) Bash(gh pr view *) Bash(git -C *)
 ---
 
 # Build: $ARGUMENTS
@@ -46,7 +46,7 @@ Trust this selection; don't re-derive it by hand. If it says `TASKS UNAVAILABLE`
 ## Keep your own context small
 
 You run on Sonnet and only orchestrate: every turn re-reads this whole session, so what you pull in costs tokens for the rest of the run.
-- Never read code, diffs or specs yourself; the agents do that. Read CI only as the CI check step below says (the failing tail, never whole logs). Otherwise read only the agents' returned summaries and the gate's one-line outputs.
+- Never read code, diffs or specs yourself; the agents do that. Read CI only through `gate ci wait` (step 2), never `gh pr checks` or run logs. Otherwise read only the agents' returned summaries and the gate's one-line outputs.
 - When a chain ends, keep only its result row for the final report; don't repeat the agents' summaries back.
 - Pass agents paths and refs, not file contents.
 
@@ -79,18 +79,21 @@ Follow the **autonomy settings above exactly**. They're the human's decision. Yo
 Run this for each started task. Separate tasks' chains can run in parallel, up to `max_parallel` developers at once.
 
 1. **Develop.** Dispatch the developer as described under *Dispatch* below. Keep the returned PR number. If the developer reports `factory:blocked` or no PR, the chain ends with **needs you**.
-2. **QA** (only if `auto_qa` is true and `no-qa` wasn't given). First triage the PR once per task: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks triage <owner/repo> <pr>`. It prints `TRIAGE: LIGHT (…)` for small PRs that touch nothing sensitive, otherwise `TRIAGE: FULL (…)`. Then dispatch the **qa-reviewer** subagent (`subagent_type: "factory:qa-reviewer"`) with the same prompt `/factory:qa review` uses: the PR `<owner/repo>#<pr>`, the clone path, the product repo path, the stack profile, and the binding contract / CR folder. For a hotfix, add "Hotfix PR: base `hotfix/vX.Y.Z`". On `LIGHT`, pass `model: "haiku"` in the Agent call and add "Review depth: light (`<reason>`)" to the prompt; on `FULL` (or if triage printed anything else), use the agent's default model. Re-checks in the fix loop use the same depth. If a light review returns `ESCALATE: full review (…)`, stop its `qa` timer with `--result escalated`, then dispatch QA again at full depth without the model override.
-3. **Fix loop.** While QA says **CHANGES REQUESTED** and fewer than `max_fix_rounds` fix rounds have run for this task in this run:
+2. **CI (the full-suite gate; the agents run only affected tests).** Before QA spends tokens, wait for CI with the gate, which polls and classifies by script: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" ci wait <owner/repo> <pr>`, with the Bash call at its maximum timeout (10 minutes). Never poll `gh pr checks` or read CI logs yourself. Act on its first line:
+   - `CI PENDING` or `CI RERUN` (a load failure was re-run once): run the same command again, up to about 40 minutes in total (5 calls). Still pending after that: end state ⚠️ Needs you, "CI pending".
+   - `CI PASSED`: go on.
+   - `CI FORMAT`: only format or lint failed. Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" ci fix-format <owner/repo> <pr>` (Bash at its maximum timeout). On `FIX-FORMAT: pushed …`, wait for CI again; this is **not** a fix round. On any other `FIX-FORMAT` line, treat it like `CI REAL`, with its lines as the failures.
+   - `CI REAL`: **counts as a fix round.** If fewer than `max_fix_rounds` rounds have run, dispatch the developer in **fix** mode with the indented failure lines in the prompt (`CI failure: <test>: <error>`), then this CI step again. No rounds left: end state ⚠️ Needs you.
+   - `CI LOAD`: a load failure again after the automatic re-run. Not a defect of the PR: go on, and note "re-run the failed CI jobs before merging".
+   - `CI NONE` or `CI UNAVAILABLE`: go on, and note "CI not checked: <reason>".
+3. **QA** (only if `auto_qa` is true and `no-qa` wasn't given). First triage the PR once per task: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks triage <owner/repo> <pr>`. It prints `TRIAGE: LIGHT (…)` for small PRs that touch nothing sensitive, otherwise `TRIAGE: FULL (…)`. Then dispatch the **qa-reviewer** subagent (`subagent_type: "factory:qa-reviewer"`) with the same prompt `/factory:qa review` uses: the PR `<owner/repo>#<pr>`, the clone path, the product repo path, the stack profile, and the binding contract / CR folder. Add "CI: `<the CI verdict line from step 2>`" so QA uses it instead of waiting for CI again. For a hotfix, add "Hotfix PR: base `hotfix/vX.Y.Z`". On `LIGHT`, pass `model: "haiku"` in the Agent call and add "Review depth: light (`<reason>`)" to the prompt; on `FULL` (or if triage printed anything else), use the agent's default model. Re-checks in the fix loop use the same depth. If a light review returns `ESCALATE: full review (…)`, stop its `qa` timer with `--result escalated`, then dispatch QA again at full depth without the model override.
+4. **Fix loop.** While QA says **CHANGES REQUESTED** and fewer than `max_fix_rounds` fix rounds have run for this task in this run:
    - dispatch the same developer in **fix** mode (`mode: fix`, same PR); it reads the QA review on the PR
-   - then dispatch QA again on the same PR
+   - then the CI step (2) again on the new commits, then QA again on the same PR (a re-check)
 
-   Count the rounds yourself and **never exceed `max_fix_rounds`**. If a fix round makes no progress (the same failures again), stop early.
-4. **CI check (CI is the full-suite gate; the agents run only affected tests).** Once QA passed (or QA is off and the developer's checks passed), make sure CI has no **real** test failure:
-   - If QA's review reports `CI: passed`, or `CI: failed (load only)`, for the PR's current head sha, use that.
-   - Otherwise (QA off, `CI: pending`, or new commits since), wait yourself: `gh pr checks <pr> --repo <repo> --watch --interval 60`, with the Bash call at its maximum timeout, repeated if it's cut off, up to about 40 minutes in total. For any failed or cancelled test job (the single `build-test`, or split jobs such as `unit`, `integration`, `checks`, `e2e`; ignore `wake-runner` and deploy jobs), take the run id from `gh pr checks <pr> --repo <repo> --json name,bucket,link` (`/actions/runs/<run id>/`) and read `gh run view <run id> --repo <repo> --log-failed | tail -n 150`. Classify each failure as the QA reviewer does: **real** (an assertion failure caused by the PR) or **load** (timeouts, timing tests, the job cancelled at its time limit).
-   - **A real CI failure counts as a fix round.** If fewer than `max_fix_rounds` rounds have run, dispatch the developer in **fix** mode with the failing test names and their errors in the prompt (`CI failure: <test>: <error>`), then QA again (if `auto_qa`), then this CI check again. If no rounds are left, the end state is ⚠️ Needs you.
+   Count the rounds yourself (QA rounds and real CI failures together) and **never exceed `max_fix_rounds`**. If a fix round makes no progress (the same failures again), stop early.
 5. **End state.** Record exactly one of:
-   - ✅ **Ready to merge:** QA passed (or QA is off and the developer's checks passed) **and CI has no real (non-load) test failure**. Give the PR link. If CI failed only on load (timeouts, timing tests, the job limit), add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
+   - ✅ **Ready to merge:** QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
    - ⚠️ **Needs you:** QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
    - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason.
 6. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.

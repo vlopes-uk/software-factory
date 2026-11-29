@@ -37,6 +37,8 @@ Usage:
   gate.py spec <api#N | web#N>            spec pack: only the spec excerpts that task references
   gate.py tasks list|next|story S-NN|plan <target> [x]
                                           task readiness for /factory:build (see tasks.py)
+  gate.py ci wait <repo> <pr> | fix-format <repo> <pr>
+                                          wait for a PR's CI and classify failures; fix formatting (see ci.py)
   gate.py time start|stop <task> <dev|qa|fix> | human <task> <hours> | report [scope] | calibration | export
                                           estimates vs agent time, forecast, learning (see timelog.py)
   gate.py review <phase> [--scope CR-NNN] diff of upstream docs since this phase was approved
@@ -1275,6 +1277,9 @@ def main(argv: list[str]) -> None:
     elif cmd == "time":  # estimates, time spent, calibration, Grafana export (see timelog.py)
         import timelog
         timelog.cmd(argv[1:])
+    elif cmd == "ci":  # wait for a PR's CI, classify failures, fix formatting (see ci.py)
+        import ci
+        ci.cmd(argv[1:])
     elif cmd == "tasks":  # task readiness for /factory:build (reads GitHub via gh)
         import tasks
         tasks.cmd(argv[1:])
