@@ -28,6 +28,9 @@ Blocks (exit 2, reason on stderr):
      acting as a phone reply (`gate notify reply`), and the watcher/Telegram setup (`gate notify setup`,
      `gate watch install`). The watcher runs replies itself, outside Claude, so it never passes this hook.
      Files under ~/.factory (limits, run state, notify.json) are written only by the gate.
+ 11. merges: agents never run `gh pr merge` (only `gate merge` may, by its rules and the human's
+     `auto_merge` setting) and never set the `factory/merge-review` status directly (only
+     `gate merge-review record` and `gate rebase` do).
 Applies to the main session and to subagents alike.
 """
 import json
@@ -167,6 +170,11 @@ if tool == "Bash":
     if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch)[^\s]*\.json", cmd) and re.search(
             r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\brm\b|\bpython3?\b|\bperl\b|\bjq\b", cmd):
         block("Blocked: the factory's limits, run state and Telegram files are written only by the gate.")
+    if re.search(r"\bgh\s+pr\s+merge\b", cmd):
+        block("Blocked: agents don't merge. `gate merge <repo> <pr>` merges by its rules when the human's "
+              "auto_merge setting allows it; otherwise the merge is the user's.")
+    if re.search(r"\bgh\s+api\b", cmd) and re.search(r"statuses", cmd) and "merge-review" in cmd:
+        block("Blocked: the factory/merge-review status is set only by `gate merge-review record`.")
     if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+(set|preset)\b", cmd):
         block("Blocked: build autonomy is the human's decision. Ask the user to run "
               "/factory:autonomy themselves.")

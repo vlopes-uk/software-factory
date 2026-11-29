@@ -37,6 +37,10 @@ Usage:
   gate.py spec <api#N | web#N>            spec pack: only the spec excerpts that task references
   gate.py tasks list|next|story S-NN|plan <target> [x]
                                           task readiness for /factory:build (see tasks.py)
+  gate.py merge <repo> <pr> | shadow-report | protect <repo>
+                                          auto-merge by rule after the merge review (see merge.py)
+  gate.py merge-review record <repo> <pr> approve|hold <sha> <reason>
+  gate.py rebase <repo> <pr>              rebase a conflicting PR; mechanical files by rule
   gate.py notify setup <token> | test | status | alert <kind> … | event <type> …
                                           Telegram alerts and the silent progress channel (see notify.py)
   gate.py run begin | end [summary]       the run lock (one /factory:build run per product)
@@ -138,6 +142,9 @@ AUTONOMY_KEYS = {
     "max_parallel": (int, 1, 5, "developers running at the same time"),
     "pause_at_5h_pct": (int, 50, 100, "start no new work once the 5-hour Claude usage window is this % used"),
     "weekly_reserve_pct": (int, 0, 50, "% of the weekly Claude usage limit always kept for you"),
+    "auto_merge": (str, ("off", "shadow", "low", "normal"), None,
+                   "merge after an independent review: off | shadow (say would merge/hold, you merge) | "
+                   "low (small tests/docs/front-end-only PRs) | normal (anything outside the sensitive paths)"),
 }
 BUDGET_DEFAULTS = {"pause_at_5h_pct": 90, "weekly_reserve_pct": 10}
 AUTONOMY_PRESETS = {
@@ -150,7 +157,10 @@ AUTONOMY_PRESETS = {
 }
 for _p in AUTONOMY_PRESETS.values():  # usage limits are the same whatever the preset
     _p.update(BUDGET_DEFAULTS)
-NEVER_AUTONOMOUS = {"auto_merge", "auto_approve", "planning", "requirements", "architecture",
+AUTONOMY_PRESETS["manual"]["auto_merge"] = "off"
+AUTONOMY_PRESETS["assisted"]["auto_merge"] = "shadow"
+AUTONOMY_PRESETS["autopilot"]["auto_merge"] = "shadow"  # raise it yourself once shadow mode has earned it
+NEVER_AUTONOMOUS = {"auto_approve", "planning", "requirements", "architecture",
                     "design", "test_plan", "test-plan", "approve", "merge", "deploy_prod", "prod"}
 DEFAULT_AUTONOMY = {"preset": "assisted"}
 
@@ -168,13 +178,17 @@ def effective_autonomy(cfg: dict) -> tuple[dict, list[str]]:
         if k == "preset":
             continue
         if k in NEVER_AUTONOMOUS or k.replace("-", "_") in NEVER_AUTONOMOUS:
-            warnings.append(f"'{k}' ignored: planning approvals, merges and prod deploys always need you")
+            warnings.append(f"'{k}' ignored: planning approvals and prod deploys always need you")
             continue
         if k not in AUTONOMY_KEYS:
             warnings.append(f"unknown autonomy key '{k}' ignored")
             continue
         typ, lo, hi, _ = AUTONOMY_KEYS[k]
-        if typ is bool:
+        if typ is str:
+            if v not in lo:
+                warnings.append(f"'{k}' must be one of {'/'.join(lo)}; kept {eff[k]}")
+                continue
+        elif typ is bool:
             if not isinstance(v, bool):
                 warnings.append(f"'{k}' must be true/false; kept {eff[k]}")
                 continue
@@ -197,12 +211,20 @@ def autonomy_summary(eff: dict) -> str:
     if eff["auto_continue"]:
         bits.append(f"continues to next ready task (max {eff['max_tasks_per_run']} per run)")
     bits.append(f"max {eff['max_parallel']} in parallel")
+    bits.append({"off": "no auto-merge", "shadow": "auto-merge in shadow mode (says would merge/hold)",
+                 "low": "auto-merges small low-risk PRs", "normal": "auto-merges PRs outside the sensitive paths"}
+                [eff["auto_merge"]])
     bits.append(f"pauses at {eff['pause_at_5h_pct']}% of the 5-hour window and keeps {eff['weekly_reserve_pct']}% of the week for you")
-    return f"{eff['preset']}: " + ", ".join(bits) + ". Merges and planning approvals always need you."
+    return f"{eff['preset']}: " + ", ".join(bits) + ". Planning approvals, prod releases and sensitive-path merges always need you."
 
 
 def parse_value(key: str, text: str):
-    typ = AUTONOMY_KEYS[key][0]
+    typ, choices = AUTONOMY_KEYS[key][0], AUTONOMY_KEYS[key][1]
+    if typ is str:
+        low = text.strip().lower()
+        if low not in choices:
+            raise ValueError(f"{key} expects one of {'/'.join(choices)}")
+        return low
     if typ is bool:
         low = text.strip().lower()
         if low in ("true", "on", "yes", "1"):
@@ -230,8 +252,8 @@ def cmd_autonomy(args: list[str]) -> None:
     elif sub == "set":
         if len(args) < 3 or args[1] not in AUTONOMY_KEYS:
             if len(args) > 1 and (args[1] in NEVER_AUTONOMOUS or args[1].replace("-", "_") in NEVER_AUTONOMOUS):
-                print(f"AUTONOMY: '{args[1]}' can't be automated: planning approvals, merges and prod "
-                      "deploys always need you.")
+                print(f"AUTONOMY: '{args[1]}' can't be automated: planning approvals and prod "
+                      "deploys always need you (merges: see auto_merge).")
                 return
             print("AUTONOMY: usage: set <key> <value>. Keys: " + ", ".join(AUTONOMY_KEYS))
             return
@@ -258,7 +280,7 @@ def cmd_autonomy(args: list[str]) -> None:
             print(f"  WARNING: {w}")
         return
     for k, (typ, lo, hi, desc) in AUTONOMY_KEYS.items():
-        rng = "true/false" if typ is bool else f"{lo}-{hi}"
+        rng = "true/false" if typ is bool else "/".join(lo) if typ is str else f"{lo}-{hi}"
         print(f"  {k:18} = {json.dumps(eff[k]):6} ({rng})  {desc}")
     for w in warnings:
         print(f"  WARNING: {w}")
@@ -1290,6 +1312,15 @@ def main(argv: list[str]) -> None:
     elif cmd == "time":  # estimates, time spent, calibration, Grafana export (see timelog.py)
         import timelog
         timelog.cmd(argv[1:])
+    elif cmd == "merge":  # auto-merge after an independent review (see merge.py)
+        import merge
+        merge.cmd(argv[1:])
+    elif cmd == "merge-review":
+        import merge
+        merge.cmd_review(argv[1:])
+    elif cmd == "rebase":
+        import merge
+        merge.cmd_rebase_entry(argv[1:])
     elif cmd == "notify":  # Telegram alerts and the progress channel (see notify.py)
         import notify
         notify.cmd(argv[1:])

@@ -62,7 +62,7 @@ You run on Sonnet and only orchestrate: every turn re-reads this whole session, 
 - When a chain ends, keep only its result row for the final report; don't repeat the agents' summaries back.
 - Pass agents paths and refs, not file contents.
 
-Follow the **autonomy settings above exactly**. They're the human's decision. You never change them, never merge a PR, and never approve a planning phase, whatever they say. The word `no-qa` in the user's input turns off `auto_qa` for this run only.
+Follow the **autonomy settings above exactly**. They're the human's decision. You never change them, never merge a PR yourself (only `gate merge` does, by its rules), and never approve a planning phase, whatever they say. The word `no-qa` in the user's input turns off `auto_qa` for this run only.
 
 ---
 
@@ -111,12 +111,26 @@ Run this for each started task. Separate tasks' chains can run in parallel, up t
    - then the CI step (2) again on the new commits, then QA again on the same PR (a re-check)
 
    Count the rounds yourself (QA rounds and real CI failures together) and **never exceed `max_fix_rounds`**. If a fix round makes no progress (the same failures again), stop early.
-5. **End state.** Record exactly one of, and send its phone alert right away (each does nothing if Telegram isn't set up; keep the text to one or two lines):
-   - ✅ **Ready to merge** (alert: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert ready --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<what it does; QA and CI result>"`): QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
+5. **Merge** (when QA passed, or QA is off and the developer's checks passed, and the last CI verdict is `CI PASSED` or `CI LOAD`). The setting `auto_merge` is in the autonomy line above.
+   - `auto_merge = off`: run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" merge <owner/repo> <pr>` (it prints `MERGE OFF` and sends the "ready to merge" alert), then the end state is ✅ Ready to merge.
+   - Otherwise, first **conflicts**: `gh pr view <pr> --repo <owner/repo> --json mergeable`. Only `CONFLICTING` matters (being behind main is fine). Then run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" rebase <owner/repo> <pr>`, at most once per PR per run:
+     - `REBASE: … approvals carry over`: back to the CI step (2), then this step again (no new merge review needed).
+     - `REBASE: … re-run the merge review on git range-diff …`: CI step (2), then the merge review below with that range.
+     - `REBASE NEEDS DEV: <files>`: dispatch the developer with `mode: rebase` (same PR, same timers as a fix, `fix` stage; not counted as a fix round), then CI (2), QA again (3, a re-check), and the merge review on the new commit. A second conflict in this run: ⚠️ Needs you.
+   - **5a. Merge review.** `gate time start <task> review`, then dispatch `subagent_type: "factory:merge-reviewer"` with: the PR `<owner/repo>#<pr>`, its head sha (`gh pr view <pr> --repo <owner/repo> --json headRefOid,additions,deletions`), the product repo path, the binding contract and the task ref; add "Re-review after rebase: `git range-diff <old>...<new>`" when the rebase said so. If additions + deletions exceed 300, pass `model: "opus"` in the Agent call. Then `gate time stop <task> review --result <passed|changes> --tokens <N>` (passed = APPROVE). Never record a verdict yourself.
+   - **5b.** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" merge <owner/repo> <pr>`. It decides by rule and sends the phone alert itself:
+     - `MERGED`: end state 🔀 Merged.
+     - `MERGE SHADOW: would merge | would hold …`: end state ✅ Ready to merge; put the shadow call in the report.
+     - `MERGE HOLD: <reasons>`: end state ⚠️ Needs you, with those reasons (no extra alert: the gate sent it).
+     - `MERGE UNAVAILABLE`: ⚠️ Needs you.
+   - When several chains reach this step together, merge one PR at a time, lowest PR number first.
+6. **End state.** Record exactly one of, and send its phone alert right away (each does nothing if Telegram isn't set up; keep the text to one or two lines):
+   - ✅ **Ready to merge** (its alert comes from `gate merge` in step 5b): QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
    - ⚠️ **Needs you** (alert: `… notify alert needs-you --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<the open issues, at most 3 lines>"`): QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
    - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason. A question (label `factory:blocked`) reaches the user's phone through the watcher, which lets them answer it there; for a gate refusal, send `… notify alert needs-you --task <owner/repo>#<issue> "<the reason>"`.
+   - 🔀 **Merged:** `gate merge` merged it (squash). Give the PR link. Dependent tasks are now ready for the next chain.
    - ⏸ **Paused:** the usage limits stopped the chain before its next agent. Say where it stopped (for example "QA not run yet" or "fix round 2 not started") and the reset time from the `LIMITS` line.
-6. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.
+7. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.
 
 ## Dispatch (developer, per task)
 
@@ -151,6 +165,6 @@ If the run was paused, add one line with the `LIMITS` reason and reset time, and
 
 Then release the run lock with a one-line summary for the progress channel: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "<n> task(s): <n> ready to merge, <n> need you, <n> blocked, <n> paused"`.
 
-Then add one line: "Merging is yours. After you merge, `/factory:status` closes finished stories and epics, and `/factory:build next` continues." For a hotfix task, say instead: "Merge the PR into `hotfix/vX.Y.Z` on GitHub, then run `/factory:hotfix release`."
+Then add one line: "Merging the ✅ ones is yours (🔀 ones the factory merged). After a merge, `/factory:status` closes finished stories and epics, and `/factory:build next` continues." For a hotfix task, say instead: "Merge the PR into `hotfix/vX.Y.Z` on GitHub, then run `/factory:hotfix release`."
 
 You only orchestrate. Don't write code in this session.

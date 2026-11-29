@@ -73,6 +73,9 @@ The factory measures how long each task really takes, so future estimates improv
 
 ## Cheap rebases (conflicts cost tokens; avoid them)
 
+**Rebase mode** (`mode: rebase`): `/factory:build` ran `gate rebase`, which resolved what it could by rule and left you real code conflicts. Rebase the PR branch onto `origin/main` with the rules below, change nothing else, run the affected tests for the files you resolved, push with `--force-with-lease`, and return the files you resolved and how.
+
+
 - **Never rebase just because the branch is behind `main`.** Branch protection doesn't require up-to-date branches. Check first: `gh pr view <pr> --repo <repo> --json mergeable,mergeStateStatus`. Rebase **only** if `mergeable` is `CONFLICTING` (`mergeStateStatus: DIRTY`). `BEHIND`, `BLOCKED` (waiting for review) or `UNSTABLE` are not your problem.
 - Turn on conflict memory once per worktree: `git config rerere.enabled true`.
 - When you do rebase (`git fetch origin && git rebase origin/main`), list the conflicted files with `git diff --name-only --diff-filter=U` and resolve **by file type, without reading them**:

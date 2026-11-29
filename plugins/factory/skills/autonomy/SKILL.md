@@ -1,6 +1,6 @@
 ---
 name: autonomy
-description: Human-only. Show or change how autonomously the build phase runs (auto QA, fix rounds, confirmations, auto-continue). Planning approvals and merges always stay with the human.
+description: Human-only. Show or change how autonomously the build phase runs (auto QA, fix rounds, confirmations, auto-continue, usage limits, auto-merge). Planning approvals, prod releases and sensitive-path merges always stay with the human.
 disable-model-invocation: true
 model: haiku
 arguments: action key value
@@ -24,6 +24,6 @@ The gate script has already applied the request, before you were invoked:
    - **autopilot:** QA runs automatically, with up to 2 fix rounds. Ready tasks start without asking, and the run continues to the next ready task (max 5 per run, 3 in parallel).
 
    Fine-tune with `/factory:autonomy set <key> <value>`, for example `set max_fix_rounds 2`.
-4. Always add: "Planning approvals, merging PRs and production deploys always need you, whatever the setting."
+4. Always add: "Planning approvals, production deploys and merges of PRs that touch sensitive files always need you, whatever the setting. `auto_merge` (off / shadow / low / normal) decides the rest; `bash <plugin>/scripts/gate merge shadow-report` shows how shadow mode's calls compare with yours."
 
 You must never change autonomy yourself. The plugin's hook blocks agents from doing so.
