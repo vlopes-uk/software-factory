@@ -220,8 +220,40 @@ def failures(repo: str, failed: list[dict]) -> tuple[list[dict], dict]:
     return out, attempts
 
 
+def _progress(repo: str, pr: int, line: str, run: str | None = None) -> None:
+    """Channel line + heartbeat for a verdict; an alert for LOAD (with a Rerun button). Never raises."""
+    try:
+        import notify
+        notify.heartbeat()
+        word = line.split(":")[0].split(" (")[0]
+        verdict = word.split()[1] if len(word.split()) > 1 else word
+        if verdict == "PENDING":
+            return
+        icon = {"PASSED": "✅", "REAL": "❌", "LOAD": "🔁", "RERUN": "🔁", "FORMAT": "🧹", "NONE": "•"}.get(verdict, "•")
+        notify.emit("ci", f"{icon} CI {verdict.lower()} on {repo.split('/')[-1]}#{pr}", url=f"https://github.com/{repo}/pull/{pr}")
+        if verdict == "LOAD":
+            notify.alert("ci-load", f"CI failed on load again after the automatic re-run ({repo.split('/')[-1]}#{pr}). "
+                         "Not a defect of the PR.", pr=f"{repo}#{pr}", extra={"run": run, "repo": repo})
+    except Exception:
+        pass
+
+
 def cmd_wait(repo_arg: str, pr: int, max_wait: int) -> None:
+    import io
+    import contextlib
+    buf = io.StringIO()
+    holder: dict = {}
+    with contextlib.redirect_stdout(buf):
+        _wait(repo_arg, pr, max_wait, holder)
+    out = buf.getvalue()
+    sys.stdout.write(out)
+    if out.strip():
+        _progress(holder.get("repo", repo_arg), pr, out.strip().splitlines()[0], holder.get("run"))
+
+
+def _wait(repo_arg: str, pr: int, max_wait: int, holder: dict) -> None:
     repo, _kind, _cfg = resolve(repo_arg)
+    holder["repo"] = repo
     poll = int(os.environ.get("FACTORY_CI_POLL", "60"))
     start = time.monotonic()
     rerun_done: set = set()
@@ -273,6 +305,7 @@ def cmd_wait(repo_arg: str, pr: int, max_wait: int) -> None:
                 print(f"  {c.get('name')}: failed (no failing job found in the run; read `gh run view --log-failed`)")
             return
         j = load[0]
+        holder["run"] = j["run"]
         fresh = [rid for rid in {x["run"] for x in load} if attempts.get(rid, 1) == 1 and rid not in rerun_done]
         starting = [rid for rid in {x["run"] for x in load} if attempts.get(rid, 1) == 1 and rid in rerun_done]
         if starting and not fresh:  # our re-run hasn't registered yet: GitHub still shows the old attempt

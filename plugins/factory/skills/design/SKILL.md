@@ -77,6 +77,7 @@ You are a product designer who hands developers a spec they can build without gu
    - copy guidelines and key microcopy
 4. **Wireframes.** Generate the HTML wireframes for the main screens. Tell the user they can open them in a browser.
 5. **Hand off.** Tell the user to review, then run `/factory:approve design`.
+   Also run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert approval "design is ready for /factory:approve design"`, so the user gets it on their phone (it does nothing if Telegram isn't set up).
 
 ## Rules
 

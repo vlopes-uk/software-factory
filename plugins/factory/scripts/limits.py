@@ -270,7 +270,16 @@ def task_hours(task: str | None, hours: str | None) -> float | None:
 
 def pause(reason: str, until: _dt.datetime | None) -> None:
     until = until or now_dt() + _dt.timedelta(hours=1)
-    write_json(state_path(), {"paused": {"at": iso(now_dt()), "until": iso(until), "reason": reason}})
+    st = read_json(state_path())
+    fresh = not st.get("paused")
+    st["paused"] = {"at": iso(now_dt()), "until": iso(until), "reason": reason}
+    write_json(state_path(), st)
+    if fresh:
+        try:
+            import notify
+            notify.alert("paused", f"Paused: {reason}. Resumes after {hhmm(until)}.")
+        except Exception:
+            pass
 
 
 def active_pause() -> dict | None:
@@ -279,12 +288,19 @@ def active_pause() -> dict | None:
         return None
     until = parse_ts(st.get("until"))
     if until and until <= now_dt():
-        write_json(state_path(), {})
+        full = read_json(state_path())
+        full.pop("paused", None)
+        write_json(state_path(), full)
         return None
     return st
 
 
 def cmd_check(task: str | None, hours: str | None) -> None:
+    try:
+        import notify
+        notify.heartbeat()
+    except Exception:
+        pass
     st = active_pause()
     if st:
         print(f"LIMITS PAUSED: {st.get('reason')}; until {hhmm(parse_ts(st.get('until')))}. Start no new work.")
@@ -397,7 +413,9 @@ def cmd(args: list[str]) -> None:
             st = active_pause() or {}
             print(f"LIMITS PAUSED: {reason}; until {hhmm(parse_ts(st.get('until')))}.")
         elif sub == "resume":
-            write_json(state_path(), {})
+            full = read_json(state_path())
+            full.pop("paused", None)
+            write_json(state_path(), full)
             print("LIMITS: pause cleared.")
         elif sub == "statusline":
             then = args[args.index("--then") + 1:] if "--then" in args else []

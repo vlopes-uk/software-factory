@@ -56,7 +56,8 @@ def setup_repo(tmp):
     fx = Path(tmp) / "fx.json"
     fx.write_text(json.dumps(FIXTURE))
     env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx), FACTORY_METRICS_DIR=str(Path(tmp) / "metrics"),
-               CLAUDE_PROJECT_DIR=tmp)
+               CLAUDE_PROJECT_DIR=tmp, FACTORY_HOME=str(Path(tmp) / "fhome"),
+               FACTORY_TG_FIXTURE=str(Path(tmp) / "tg.jsonl"))
     return env
 
 

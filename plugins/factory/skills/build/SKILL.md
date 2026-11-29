@@ -10,6 +10,12 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue v
 
 # Build: $ARGUMENTS
 
+## Run lock (one run per product at a time)
+
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run begin`
+
+If this says `RUN BUSY`, another run is working on this product: say so in one line and stop. Otherwise you hold the lock: release it with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "<summary>"` on **every** way out of this run, including when nothing is ready or the user picks nothing. The watcher clears a lock whose run went silent for 30 minutes.
+
 ## Story and epic sync (runs automatically)
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks sync --apply`
@@ -33,7 +39,7 @@ A story closes when every task that implements it is closed, which happens when 
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits check`
 
-If this says `LIMITS PAUSE` or `LIMITS PAUSED`, start nothing: relay the line in one sentence and stop.
+If this says `LIMITS PAUSE` or `LIMITS PAUSED`, start nothing: relay the line in one sentence, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "paused for limits"` and stop.
 
 ## Factory config
 
@@ -105,10 +111,10 @@ Run this for each started task. Separate tasks' chains can run in parallel, up t
    - then the CI step (2) again on the new commits, then QA again on the same PR (a re-check)
 
    Count the rounds yourself (QA rounds and real CI failures together) and **never exceed `max_fix_rounds`**. If a fix round makes no progress (the same failures again), stop early.
-5. **End state.** Record exactly one of:
-   - ✅ **Ready to merge:** QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
-   - ⚠️ **Needs you:** QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
-   - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason.
+5. **End state.** Record exactly one of, and send its phone alert right away (each does nothing if Telegram isn't set up; keep the text to one or two lines):
+   - ✅ **Ready to merge** (alert: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert ready --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<what it does; QA and CI result>"`): QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
+   - ⚠️ **Needs you** (alert: `… notify alert needs-you --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<the open issues, at most 3 lines>"`): QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
+   - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason. A question (label `factory:blocked`) reaches the user's phone through the watcher, which lets them answer it there; for a gate refusal, send `… notify alert needs-you --task <owner/repo>#<issue> "<the reason>"`.
    - ⏸ **Paused:** the usage limits stopped the chain before its next agent. Say where it stopped (for example "QA not run yet" or "fix round 2 not started") and the reset time from the `LIMITS` line.
 6. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.
 
@@ -142,6 +148,8 @@ Finish with one table, one row per task started in this run:
 Take the times from `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time report all --export`, run once after the last chain ends (it also refreshes the dashboard data). Then commit the time log, and only that file, in the product repo: `git -C <product repo> add .factory/timelog.jsonl` and `git -C <product repo> commit -m "factory: time log" -- .factory/timelog.jsonl` (skip it if git says there is nothing to commit; never push). Flag any task that went more than 50% over its estimate in one line.
 
 If the run was paused, add one line with the `LIMITS` reason and reset time, and say that paused tasks continue with `/factory:build <ref> fix` (an open PR) or `/factory:build next` after the reset.
+
+Then release the run lock with a one-line summary for the progress channel: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "<n> task(s): <n> ready to merge, <n> need you, <n> blocked, <n> paused"`.
 
 Then add one line: "Merging is yours. After you merge, `/factory:status` closes finished stories and epics, and `/factory:build next` continues." For a hotfix task, say instead: "Merge the PR into `hotfix/vX.Y.Z` on GitHub, then run `/factory:hotfix release`."
 

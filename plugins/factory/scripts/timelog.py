@@ -943,6 +943,27 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
 
 # ---------------------------------------------------------------- entry point
 
+STAGE_WORD = {"dev": "development", "qa": "QA", "fix": "fix round", "manual": "manual check"}
+
+
+def _progress(sub: str, task: str, stage: str, result, tokens) -> None:
+    """A line for the progress channel and a heartbeat for the run lock. Never raises."""
+    try:
+        import notify
+        notify.heartbeat()
+        short = task.split("/")[-1]
+        if sub == "start":
+            notify.emit("stage-start", f"▶ {short} {STAGE_WORD.get(stage, stage)} started", task)
+        else:
+            etype = "pr-opened" if (stage == "dev" and result == "pr") else "stage-done"
+            word = {"pr": "PR opened", "passed": "passed", "changes": "changes requested", "blocked": "blocked",
+                    "failed": "failed", "escalated": "escalated to a full review"}.get(result or "", "done")
+            notify.emit(etype, f"{'■' if etype != 'pr-opened' else '📬'} {short} {STAGE_WORD.get(stage, stage)}: {word}"
+                        + (f" ({fmt_tokens(tokens)} tokens)" if tokens else ""), task)
+    except Exception:
+        pass
+
+
 def _opt(args: list[str], name: str):
     if name in args:
         i = args.index(name)
@@ -1017,6 +1038,7 @@ def cmd(args: list[str]) -> None:
                 print(f"TIME: {stage} on {task} already running; keeping the earlier start")
                 return
             append(ev)
+            _progress(sub, task, stage, result, tokens)
             if sub == "stop":
                 seg = segments(read_log()).get(task, [])
                 last = next((x for x in reversed(seg) if x["stage"] == stage and x["state"] == "closed"), None)

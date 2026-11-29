@@ -43,7 +43,8 @@ def repo_with(fixture):
     cfgp.write_text(json.dumps(cfg))
     fx = Path(tmp) / "fx.json"
     fx.write_text(json.dumps({"gh": fixture}))
-    env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx), FACTORY_CI_POLL="0")
+    env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx), FACTORY_CI_POLL="0", FACTORY_HOME=str(Path(tmp) / "fhome"),
+               FACTORY_TG_FIXTURE=str(Path(tmp) / "tg.jsonl"))
     return tmp, env
 
 

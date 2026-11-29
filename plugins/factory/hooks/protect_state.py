@@ -24,6 +24,10 @@ Blocks (exit 2, reason on stderr):
   9. hotfix branches (hotfix/vX.Y.Z): changed only through reviewed PRs, so nothing is pushed to them
      directly. A PR into a hotfix branch (`gh pr create --base hotfix/...`) is allowed even when no
      build phase is open: it fixes production against the already-approved specs.
+ 10. the human's controls over unattended work: lifting a usage-limits pause (`gate limits resume`),
+     acting as a phone reply (`gate notify reply`), and the watcher/Telegram setup (`gate notify setup`,
+     `gate watch install`). The watcher runs replies itself, outside Claude, so it never passes this hook.
+     Files under ~/.factory (limits, run state, notify.json) are written only by the gate.
 Applies to the main session and to subagents alike.
 """
 import json
@@ -157,6 +161,12 @@ if tool == "Bash":
     if re.search(r"\bgit\s+push\b[^|;&]*(?:[\s:+]|refs/heads/)hotfix/", cmd):
         block("Blocked: hotfix/* branches change only through reviewed PRs. Push your own "
               "factory/<n>-<slug> branch and open the PR with --base hotfix/vX.Y.Z.")
+    if re.search(r"\bgate(?:\.py)?[\"']?\s+(limits\s+resume|notify\s+(reply|setup)|watch\s+install)\b", cmd):
+        block("Blocked: lifting a pause, answering as the user and the watcher/Telegram setup are the human's. "
+              "Ask the user to do it (a pause lifts by itself at the reset).")
+    if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch)[^\s]*\.json", cmd) and re.search(
+            r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\brm\b|\bpython3?\b|\bperl\b|\bjq\b", cmd):
+        block("Blocked: the factory's limits, run state and Telegram files are written only by the gate.")
     if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+(set|preset)\b", cmd):
         block("Blocked: build autonomy is the human's decision. Ask the user to run "
               "/factory:autonomy themselves.")

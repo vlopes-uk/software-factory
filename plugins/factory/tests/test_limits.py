@@ -22,7 +22,8 @@ def setup(tmp):
     fx.write_text(json.dumps({"issues": {"me/bk-api": [
         {"number": 12, "title": "[T-02] x", "state": "OPEN", "labels": [], "body": "**Estimate:** agent 2h · human 5h"}]}}))
     fhome = Path(tmp) / "fhome"
-    env = dict(os.environ, FACTORY_HOME=str(fhome), FACTORY_GH_FIXTURE=str(fx), CLAUDE_PROJECT_DIR=tmp)
+    env = dict(os.environ, FACTORY_HOME=str(fhome), FACTORY_GH_FIXTURE=str(fx), CLAUDE_PROJECT_DIR=tmp,
+               FACTORY_TG_FIXTURE=str(Path(tmp) / "tg.jsonl"))
     return env, fhome
 
 

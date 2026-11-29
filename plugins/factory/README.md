@@ -81,6 +81,7 @@ cd ~/code/myapp-product && claude
 | **QA depth** | Before QA, `gate tasks triage <repo> <pr>` decides from the PR's files and size, with no tokens: **LIGHT** for docs/tests/styles-only PRs or small changes (≤ 60 lines, ≤ 4 files) that touch nothing sensitive (contract, migrations, auth, `Program.cs`, CI, infra, dependencies, config, mocks); **FULL** otherwise, and always for bugs, hotfixes and back-merges. A light review may answer `ESCALATE: full review`, and then runs again in full. |
 | **Lean orchestration** | The orchestrator never reads code, diffs or logs itself, agents return at most 12 lines (the detail goes in the PR and the review), and skills load the short forms of the gate's output (`autonomy show --brief`, `config --brief`). |
 | **Usage limits** | The factory reads your real Claude usage (5-hour and weekly windows) and never assumes a plan. One-off setup: `bash <plugin>/scripts/gate limits setup` installs a small status line script (it keeps your existing status line) and prints the line to add to `~/.claude/settings.json`. `/factory:build` runs `gate limits check` before each task and fix round: it pauses at `pause_at_5h_pct` (default 90%) of the 5-hour window, keeps `weekly_reserve_pct` (default 10%) of the week for you, and predicts each task's share from its estimate, the tokens past tasks used per agent hour, and the % per token learned from readings (re-learned if your plan changes). A stale reading pauses rather than guesses; running work finishes; a usage-limit error pauses until the reset. Both settings are autonomy keys (`/factory:autonomy set pause_at_5h_pct 90`), so only you change them. `/factory:status` shows the usage and the pause. |
+| **Watcher and phone** | An always-on script (`gate watch`, no tokens) keeps the factory in control between runs: every 2 minutes it checks main's CI in the api and web repos, merged PRs, blocked tasks and the run lock, and when nothing is running, the factory isn't paused and the usage limits allow it, it starts a fresh interactive Claude Code session with `/factory:build next` (or asks Go/Skip first when `confirm_dispatch` is on). It talks to you through a Telegram **bot chat** (alerts with sound and one-tap replies: Merge/Hold, Rerun, Go/Skip, Stop today, Continue/Pause, and typed answers to a blocked developer's question) and a silent **progress channel** that logs every step (`channel_detail`: `steps` or `milestones`). Replies are obeyed only from your chat; Merge from the phone refuses PRs that touch sensitive files or delete tests, have `hold`, or land on a broken main. One `/factory:build` run per product at a time (`gate run begin|end`). Setup: see *Phone and watcher* below. |
 | **Tokens per task** | `/factory:build` records each subagent's total tokens with its stage (`gate time stop … --tokens 45.2k`). `/factory:status` shows tokens per task, per agent hour and by stage (dev / QA / fix); the dashboard's Tasks table has a Tokens column. These numbers will drive the usage-limits check. |
 | **Incremental QA** | Every QA review records `Reviewed commit: <sha>`. A re-check after a fix reviews only the diff since then plus the rows that were ❌/⚠️, carrying ✅ rows over. |
 | **Quiet output** | Agents run `dotnet` and `npm` in quiet mode, read failures only, and run focused tests while working. `gh` calls use `--json` with only the fields needed. |
@@ -207,6 +208,20 @@ A failed check counts its full estimate again until it passes. MAN ids repeat ac
 **Dashboard.** `gate time export` (run automatically by `/factory:status` and `/factory:build`) writes `~/.factory/metrics/factory.db`. `dashboard/` in this repo holds a ready-made Grafana for it: `cd dashboard && docker compose up -d`, then http://localhost:3000. It shows your hours and agent hours (estimate, spent, remaining, forecast), one Tasks table with factory tasks and manual checks (including agent tokens) that you can filter by version, status and type, and a burn-down. A change request's version comes from its `Version` field (or "Version X.Y.Z" in its title). See `dashboard/README.md`.
 
 Commands: `gate time report [all|main|CR-NNN]`, `gate time tokens <task> <stage> <N>`, `gate time manual`, `gate time calibration`, `gate time unlogged` (closed tasks with no recorded time), `gate time export`.
+
+### Phone and watcher
+
+One-off setup, about 10 minutes, in a terminal (not through Claude: the hook keeps these for you):
+
+1. Install Telegram, open @BotFather, `/newbot`, and copy the token.
+2. Send your new bot `/start`.
+3. Create a private channel (the progress log), add the bot as an admin, and post anything in it.
+4. `bash <plugin>/scripts/gate notify setup <token>`: finds your chat and the channel, saves `~/.factory/notify.json`. Then `gate notify test`.
+5. In each product repo: `bash <plugin>/scripts/gate watch add`.
+6. `bash <plugin>/scripts/gate watch install`: writes `~/.factory/factory-gate.py` (always runs the newest installed plugin) and prints the `schtasks` line that starts the watcher at Windows logon. Run that line, then `schtasks /Run /TN "factory-watch"`.
+
+For unattended runs: set `"remoteControlAtStartup": true` in `~/.claude/settings.json` so each run also shows in the Claude app, and make sure the factory's commands are in your permission allowlist, or a run will stop at a prompt (you'll get it on your phone). `~/.factory/notify.json` also takes `start_runs` (default true), `summary_hour` (default 8, the morning summary) and `launch` (a command template with `{dir}` and `{prompt}`; the Windows default opens a new console running `claude "<prompt>"`).
+
 
 ## DevOps (GitHub + Azure), kept lean
 

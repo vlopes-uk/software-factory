@@ -9,6 +9,10 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 GATE = PLUGIN / "scripts" / "gate.py"
 HOOK = PLUGIN / "hooks" / "protect_state.py"
+_ISO = tempfile.mkdtemp()  # never touch the real ~/.factory or send real Telegram messages from tests
+import os as _os
+_os.environ["FACTORY_HOME"] = _ISO
+_os.environ["FACTORY_TG_FIXTURE"] = str(Path(_ISO) / "tg.jsonl")
 
 
 def run(repo, *args):
