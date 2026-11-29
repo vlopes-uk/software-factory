@@ -19,7 +19,8 @@ What one product check does:
     (or ask Go/Skip first when confirm_dispatch is on). At most one launch per 15 minutes.
   - the morning summary, once a day at summary_hour.
 
-Settings in ~/.factory/notify.json: start_runs (true), summary_hour (8), launch (a command template with {dir}
+What it does with ready tasks is the autonomy setting `watcher`: off (manual, assisted, autopilot: it only watches
+and alerts), suggest (the suggest preset: Go/Skip on Telegram) or start (the autonomous preset: it starts runs). Settings in ~/.factory/notify.json: summary_hour (8), launch (a command template with {dir}
 and {prompt}; the Windows default opens a new console running `claude "<prompt>"`).
 """
 from __future__ import annotations
@@ -89,10 +90,11 @@ def gate_out(*args: str) -> str:
 
 
 def can_start() -> tuple[bool, str]:
-    c = notify.config()
     st = notify.run_state()
-    if not c.get("start_runs", True):
-        return False, "the watcher doesn't start runs (start_runs is off)"
+    eff, _ = gate.effective_autonomy(json.loads(gate.CONFIG.read_text(encoding="utf-8")))
+    if eff["watcher"] == "off":
+        return False, (f"the watcher only watches (autonomy preset {eff['preset']}; "
+                       "/factory:autonomy preset suggest or autonomous)")
     stop = st.get("stopped")
     if stop:
         until = limits.parse_ts(stop.get("until"))
@@ -146,7 +148,7 @@ def maybe_start(ws: dict) -> str | None:
         return None
     first = ordered[0]
     eff, _ = gate.effective_autonomy(json.loads(gate.CONFIG.read_text(encoding="utf-8")))
-    if eff["confirm_dispatch"]:
+    if eff["watcher"] == "suggest" or eff["confirm_dispatch"]:
         asked = ws.setdefault("asked", {})
         if asked.get(first) == today:
             return None
@@ -394,26 +396,60 @@ def poll_telegram(gs: dict, timeout: int) -> None:
                        cwd=d, env=dict(os.environ, CLAUDE_PROJECT_DIR=d))
 
 
-def single_instance() -> bool:
-    lock = limits.home() / "watch.pid"
+def running_pid() -> int | None:
+    """The pid of a running watcher, or None."""
     try:
-        pid = int(lock.read_text())
-        if pid != os.getpid():
-            if os.name == "nt":
-                alive = str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
-            else:
-                try:
-                    os.kill(pid, 0)
-                    alive = True
-                except OSError:
-                    alive = False
-            if alive:
-                return False
+        pid = int((limits.home() / "watch.pid").read_text())
     except (OSError, ValueError):
-        pass
+        return None
+    if pid == os.getpid():
+        return None
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return pid if str(pid) in out else None
+    try:
+        os.kill(pid, 0)
+        return pid
+    except OSError:
+        return None
+
+
+def single_instance() -> bool:
+    if running_pid():
+        return False
+    lock = limits.home() / "watch.pid"
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_text(str(os.getpid()))
     return True
+
+
+def ensure_running() -> str:
+    """For the suggest/autonomous presets: register this product and start the watcher if it isn't running."""
+    reg = limits.read_json(registry_path())
+    prods = reg.setdefault("products", [])
+    d = str(gate.ROOT.resolve())
+    if d not in prods:
+        prods.append(d)
+        limits.write_json(registry_path(), reg)
+    launcher = limits.home() / "factory-gate.py"
+    if not launcher.exists():
+        launcher.write_text(LAUNCHER, encoding="utf-8", newline="\n")
+    tg = "" if notify.configured() else " Telegram isn't set up, so suggestions and alerts stay in the log (`gate notify setup`)."
+    pid = running_pid()
+    if pid:
+        return f"WATCHER: running (pid {pid}), watching this product.{tg}"
+    if os.environ.get("FACTORY_GH_FIXTURE"):  # tests: record instead of starting a process
+        with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:
+            f.write("WATCHER START\n")
+        return f"WATCHER: started.{tg}"
+    startup = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/Startup/factory-watch.cmd"
+    if os.name == "nt" and startup.exists():
+        subprocess.Popen(["cmd", "/c", str(startup)], creationflags=0x00000008)  # DETACHED_PROCESS
+    else:
+        log = open(limits.home() / "watch.log", "a", encoding="utf-8")
+        kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([sys.executable, str(launcher), "watch"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, **kw)
+    return f"WATCHER: started (it wasn't running).{tg}"
 
 
 def loop(once: bool) -> None:

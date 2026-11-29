@@ -142,6 +142,9 @@ AUTONOMY_KEYS = {
     "max_parallel": (int, 1, 5, "developers running at the same time"),
     "pause_at_5h_pct": (int, 50, 100, "start no new work once the 5-hour Claude usage window is this % used"),
     "weekly_reserve_pct": (int, 0, 50, "% of the weekly Claude usage limit always kept for you"),
+    "watcher": (str, ("off", "suggest", "start"), None,
+                "what the always-on watcher does with ready tasks: off | suggest (Go/Skip on Telegram, you tap Go) | "
+                "start (starts /factory:build runs by itself)"),
     "auto_merge": (str, ("off", "shadow", "low", "normal"), None,
                    "merge after an independent review: off | shadow (say would merge/hold, you merge) | "
                    "low (small tests/docs/front-end-only PRs) | normal (anything outside the sensitive paths)"),
@@ -157,9 +160,17 @@ AUTONOMY_PRESETS = {
 }
 for _p in AUTONOMY_PRESETS.values():  # usage limits are the same whatever the preset
     _p.update(BUDGET_DEFAULTS)
+for _p in AUTONOMY_PRESETS.values():
+    _p["watcher"] = "off"
+# The two watcher presets: the build behaviour of assisted / autopilot, plus the watcher.
+AUTONOMY_PRESETS["suggest"] = dict(AUTONOMY_PRESETS["assisted"], watcher="suggest")
+AUTONOMY_PRESETS["autonomous"] = dict(AUTONOMY_PRESETS["autopilot"], watcher="start")
+PRESET_ALIASES = {"autonomy-suggest": "suggest", "suggest-only": "suggest", "autonomy": "autonomous"}
 AUTONOMY_PRESETS["manual"]["auto_merge"] = "off"
 AUTONOMY_PRESETS["assisted"]["auto_merge"] = "shadow"
 AUTONOMY_PRESETS["autopilot"]["auto_merge"] = "shadow"  # raise it yourself once shadow mode has earned it
+AUTONOMY_PRESETS["suggest"]["auto_merge"] = "shadow"
+AUTONOMY_PRESETS["autonomous"]["auto_merge"] = "shadow"
 NEVER_AUTONOMOUS = {"auto_approve", "planning", "requirements", "architecture",
                     "design", "test_plan", "test-plan", "approve", "merge", "deploy_prod", "prod"}
 DEFAULT_AUTONOMY = {"preset": "assisted"}
@@ -169,7 +180,7 @@ def effective_autonomy(cfg: dict) -> tuple[dict, list[str]]:
     """Return (settings, warnings) from cfg['autonomy']: preset defaults + validated overrides."""
     raw = cfg.get("autonomy") or dict(DEFAULT_AUTONOMY)
     warnings: list[str] = []
-    preset = raw.get("preset", DEFAULT_AUTONOMY["preset"])
+    preset = PRESET_ALIASES.get(raw.get("preset", DEFAULT_AUTONOMY["preset"]), raw.get("preset", DEFAULT_AUTONOMY["preset"]))
     if preset not in AUTONOMY_PRESETS:
         warnings.append(f"unknown preset '{preset}', using 'assisted'")
         preset = "assisted"
@@ -211,6 +222,8 @@ def autonomy_summary(eff: dict) -> str:
     if eff["auto_continue"]:
         bits.append(f"continues to next ready task (max {eff['max_tasks_per_run']} per run)")
     bits.append(f"max {eff['max_parallel']} in parallel")
+    bits.append({"off": "you start every run", "suggest": "the watcher suggests ready tasks on Telegram (you tap Go)",
+                 "start": "the watcher starts runs by itself"}[eff["watcher"]])
     bits.append({"off": "no auto-merge", "shadow": "auto-merge in shadow mode (says would merge/hold)",
                  "low": "auto-merges small low-risk PRs", "normal": "auto-merges PRs outside the sensitive paths"}
                 [eff["auto_merge"]])
@@ -243,6 +256,7 @@ def cmd_autonomy(args: list[str]) -> None:
     sub = args[0].lower() if args else "show"
     if sub == "preset":
         name = (args[1] if len(args) > 1 else "").lower()
+        name = PRESET_ALIASES.get(name, name)
         if name not in AUTONOMY_PRESETS:
             print(f"AUTONOMY: unknown preset '{name}'. Choose: {', '.join(AUTONOMY_PRESETS)}")
             return
@@ -270,10 +284,16 @@ def cmd_autonomy(args: list[str]) -> None:
         CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         print(f"AUTONOMY SET: {args[1]} = {json.dumps(value)}")
     elif sub != "show":
-        print("AUTONOMY: usage: show | preset <manual|assisted|autopilot> | set <key> <value>")
+        print("AUTONOMY: usage: show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value>")
         return
     eff, warnings = effective_autonomy(json.loads(CONFIG.read_text(encoding="utf-8")))
     print("AUTONOMY " + autonomy_summary(eff))
+    if sub in ("preset", "set") and eff["watcher"] != "off":  # suggest/start need the watcher: make sure it runs
+        try:
+            import watch
+            print(watch.ensure_running())
+        except Exception as e:
+            print(f"WATCHER: couldn't check or start it ({e}); start it with `gate watch`.")
     if "--brief" in args:  # for skills: one line of values, no descriptions
         print("  " + " ".join(f"{k}={json.dumps(eff[k])}" for k in AUTONOMY_KEYS))
         for w in warnings:
