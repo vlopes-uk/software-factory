@@ -72,8 +72,8 @@ from pathlib import Path
 
 import gate
 
-STAGES = ("dev", "qa", "fix", "manual")
-AGENT_STAGES = ("dev", "qa", "fix")
+STAGES = ("dev", "qa", "fix", "review", "manual")
+AGENT_STAGES = ("dev", "qa", "fix", "review")
 MAN_RE = re.compile(r"^(?:(CR-\d{3,}|main)[/:@ ])?(MAN-\d+)$", re.I)
 STALE_HOURS = 6.0
 MIN_SAMPLES = 3
@@ -943,7 +943,7 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
 
 # ---------------------------------------------------------------- entry point
 
-STAGE_WORD = {"dev": "development", "qa": "QA", "fix": "fix round", "manual": "manual check"}
+STAGE_WORD = {"dev": "development", "qa": "QA", "fix": "fix round", "review": "merge review", "manual": "manual check"}
 
 
 def _progress(sub: str, task: str, stage: str, result, tokens) -> None:

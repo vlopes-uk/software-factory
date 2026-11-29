@@ -244,6 +244,12 @@ def morning_summary(ws: dict) -> None:
     lines = [f"Last 24h: {count('run-begin')} run(s), {count('pr-opened')} PR(s) opened, {count('merged')} merged, "
              f"{count('main-broken') + sum(1 for e in evs if e.get('type') == 'alert' and '🚨' in e.get('text', ''))} main failure(s)."]
     lines += [l.strip() for l in usage[1:3] if l.strip()]
+    auto = [e["text"].replace("🔀 auto-merged ", "") for e in evs if e.get("type") == "merged" and "auto-merged" in e.get("text", "")]
+    if auto:
+        lines.append("Auto-merged: " + "; ".join(auto[:8]))
+    shadow = gate_out("merge", "shadow-report").splitlines()
+    if shadow and shadow[0].startswith("SHADOW REPORT:") and "no shadow calls" not in shadow[0]:
+        lines.append(shadow[0].replace("SHADOW REPORT: ", "Shadow mode: "))
     open_alerts = [e["text"] for e in evs if e.get("type") == "alert"][-5:]
     if open_alerts:
         lines.append("Recent alerts:\n" + "\n".join(open_alerts))

@@ -589,7 +589,7 @@ def test_autonomy_settings_and_protection():
         assert json.loads(cfgp.read_text())["autonomy"] == {"preset": "assisted"}
         out = run(repo, "autonomy")[1]
         assert out.startswith("AUTONOMY assisted: auto QA on, 1 auto-fix round(s), asks before starting")
-        assert "Merges and planning approvals always need you" in out
+        assert "Planning approvals, prod releases and sensitive-path merges always need you" in out
         assert "Autonomy (build phase): assisted" in run(repo, "status")[1]
 
         out = run(repo, "autonomy", "preset", "autopilot")[1]
@@ -599,18 +599,20 @@ def test_autonomy_settings_and_protection():
         assert "max_fix_rounds = 3" in out and "3 auto-fix round(s)" in out
         assert "between 0 and 3; nothing changed" in run(repo, "autonomy", "set", "max_fix_rounds", "9")[1]
         assert "expects true/false" in run(repo, "autonomy", "set", "auto_qa", "maybe")[1]
-        assert "can't be automated" in run(repo, "autonomy", "set", "auto_merge", "true")[1]
+        assert "can't be automated" in run(repo, "autonomy", "set", "auto_approve", "true")[1]
+        assert "expects one of off/shadow/low/normal" in run(repo, "autonomy", "set", "auto_merge", "true")[1]
+        assert "auto_merge = \"normal\"" in run(repo, "autonomy", "set", "auto_merge", "normal")[1]
         assert "unknown preset" in run(repo, "autonomy", "preset", "yolo")[1]
         assert "overrides cleared" in run(repo, "autonomy", "preset", "manual")[1]
         assert "auto QA off" in run(repo, "autonomy")[1]
 
         # hand-edited config: bad values are clamped/ignored with warnings, never crash
         cfg = json.loads(cfgp.read_text())
-        cfg["autonomy"] = {"preset": "assisted", "max_parallel": 50, "auto_merge": True, "auto_qa": "yes", "foo": 1}
+        cfg["autonomy"] = {"preset": "assisted", "max_parallel": 50, "auto_merge": True, "auto_approve": True, "auto_qa": "yes", "foo": 1}
         cfgp.write_text(json.dumps(cfg))
         out = run(repo, "autonomy")[1]
         assert "max_parallel' =50 clamped to 5" in out.replace("'max_parallel'=50", "max_parallel' =50") or "clamped to 5" in out
-        assert "'auto_merge' ignored" in out and "'auto_qa' must be true/false" in out and "unknown autonomy key 'foo'" in out
+        assert "'auto_approve' ignored" in out and "'auto_merge' must be one of off/shadow/low/normal" in out and "'auto_qa' must be true/false" in out and "unknown autonomy key 'foo'" in out
 
         # hook: agents can't change autonomy, but can edit other config
         def h(event):
