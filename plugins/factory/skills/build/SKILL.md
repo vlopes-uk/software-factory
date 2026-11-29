@@ -39,7 +39,7 @@ A story closes when every task that implements it is closed, which happens when 
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits check`
 
-If this says `LIMITS PAUSE` or `LIMITS PAUSED`, start nothing: relay the line in one sentence, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "paused for limits"` and stop.
+If this says `LIMITS PAUSE` or `LIMITS PAUSED`, start nothing: relay the line in one sentence (it says how to lift the pause), run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "paused for limits"` and stop. If `LIMITS OK` carries a note that the user paused the factory, go ahead (the user started this run) and mention the note once in the final report.
 
 ## Factory config
 
@@ -88,7 +88,12 @@ Follow the **autonomy settings above exactly**. They're the human's decision. Yo
 Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits check --task <owner/repo>#<issue>` right before you **start a task** (its developer) and before each **fix round**. It reads the live usage and predicts the task's share from its estimate.
 - `LIMITS OK`, `LIMITS OFF` or `LIMITS UNAVAILABLE`: go ahead.
 - `LIMITS PAUSE` or `LIMITS PAUSED`: don't start it. Let agents that are already running finish (QA of a PR that's already open may run), then end the remaining chains as ⏸ **Paused** and write the final report. Don't run the check again in this run.
-- **A usage-limit error** (an agent or tool fails with a message about a usage or rate limit, or when it resets): stop that stage's timer with `--result failed`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits pause "usage limit reached"`, start nothing new, and end every chain as ⏸ Paused, so no timer is left running.
+- **A usage-limit error** (an agent or tool fails with a message about the **Claude** usage limit, or when it resets): stop that stage's timer with `--result failed`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits pause "usage limit reached"`, start nothing new, and end every chain as ⏸ Paused, so no timer is left running. A GitHub API rate limit or a CI failure is not a usage-limit error.
+- `limits pause` is **only** for that Claude usage-limit error. Never use it for anything else.
+
+## When the user stops or pauses the run
+
+If the user interrupts the run or tells you to stop, pause or hold off: stop the running stage's timer with `--result failed`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" autonomy pause "<the user's reason in a few words, or 'paused by you during <ref> <stage>'>"`, start nothing new, end every chain as ⏸ **Paused (by you)**, and release the lock with `… run end "paused by you"`. This pause has no end time; the watcher starts no runs until the user runs `/factory:autonomy resume` or taps Continue on Telegram. You can't lift it yourself (the hook blocks it): if the user asks you to resume, tell them to run `/factory:autonomy resume`. If the user only wants to stop this run and keep the factory going, just end the run without the pause.
 
 ## The chain (per task)
 
@@ -129,7 +134,7 @@ Run this for each started task. Separate tasks' chains can run in parallel, up t
    - ⚠️ **Needs you** (alert: `… notify alert needs-you --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<the open issues, at most 3 lines>"`): QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
    - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason. A question (label `factory:blocked`) reaches the user's phone through the watcher, which lets them answer it there; for a gate refusal, send `… notify alert needs-you --task <owner/repo>#<issue> "<the reason>"`.
    - 🔀 **Merged:** `gate merge` merged it (squash). Give the PR link. Dependent tasks are now ready for the next chain.
-   - ⏸ **Paused:** the usage limits stopped the chain before its next agent. Say where it stopped (for example "QA not run yet" or "fix round 2 not started") and the reset time from the `LIMITS` line.
+   - ⏸ **Paused:** the usage limits (or the user) stopped the chain before its next agent. Say where it stopped (for example "QA not run yet" or "fix round 2 not started") and, for a limits pause, the reset time from the `LIMITS` line.
 7. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.
 
 ## Dispatch (developer, per task)
@@ -161,7 +166,7 @@ Finish with one table, one row per task started in this run:
 
 Take the times from `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time report all --export`, run once after the last chain ends (it also refreshes the dashboard data). Then commit the time log, and only that file, in the product repo: `git -C <product repo> add .factory/timelog.jsonl` and `git -C <product repo> commit -m "factory: time log" -- .factory/timelog.jsonl` (skip it if git says there is nothing to commit; never push). Flag any task that went more than 50% over its estimate in one line.
 
-If the run was paused, add one line with the `LIMITS` reason and reset time, and say that paused tasks continue with `/factory:build <ref> fix` (an open PR) or `/factory:build next` after the reset.
+If the run was paused, add one line with the reason (usage limits with the reset time, or paused by you), and say that paused tasks continue with `/factory:build <ref> fix` (an open PR) or `/factory:build next`: after the reset for a limits pause, after `/factory:autonomy resume` for the user's pause (resume also lifts a limits pause early).
 
 Then release the run lock with a one-line summary for the progress channel: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" run end "<n> task(s): <n> ready to merge, <n> need you, <n> blocked, <n> paused"`.
 

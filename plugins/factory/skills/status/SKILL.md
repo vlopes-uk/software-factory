@@ -35,7 +35,7 @@ If the build phase is `ready`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" ta
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits show`
 
-In one or two lines: the 5-hour and weekly usage with their reset times, whether the factory is paused and why, and what it has learned (tokens per agent hour). If there are no readings yet, say once: "Run `bash <plugin>/scripts/gate limits setup` to let the factory see your usage limits."
+In one or two lines: the 5-hour and weekly usage with their reset times, whether the factory is paused and why (usage limits until a reset, or by the user; both lift with `/factory:autonomy resume`), and what it has learned (tokens per agent hour). If there are no readings yet, say once: "Run `bash <plugin>/scripts/gate limits setup` to let the factory see your usage limits."
 
 ## Time: estimates, spent, remaining
 

@@ -182,6 +182,9 @@ def test_maybe_start_and_go_skip():
     assert watch.maybe_start({}) is None and "paused" in watch.can_start()[1]
     watch.handle_reply({"data": "continue", "message_id": 4})
     assert watch.can_start()[0]
+    limits.pause("usage limit reached", None)                                    # Continue lifts a limits pause too
+    watch.handle_reply({"data": "continue", "message_id": 4})
+    assert "paused" not in notify.run_state()
     watch.handle_reply({"data": "stoptoday", "message_id": 5})
     assert "until" in watch.can_start()[1]
 

@@ -24,7 +24,8 @@ Blocks (exit 2, reason on stderr):
   9. hotfix branches (hotfix/vX.Y.Z): changed only through reviewed PRs, so nothing is pushed to them
      directly. A PR into a hotfix branch (`gh pr create --base hotfix/...`) is allowed even when no
      build phase is open: it fixes production against the already-approved specs.
- 10. the human's controls over unattended work: lifting a usage-limits pause (`gate limits resume`),
+ 10. the human's controls over unattended work: lifting a pause (`gate limits resume`, `gate autonomy resume`;
+     an agent may record a pause the user asks for with `gate autonomy pause`),
      acting as a phone reply (`gate notify reply`), and the watcher/Telegram setup (`gate notify setup`,
      `gate watch install`). The watcher runs replies itself, outside Claude, so it never passes this hook.
      Files under ~/.factory (limits, run state, notify.json) are written only by the gate.
@@ -175,6 +176,9 @@ if tool == "Bash":
               "auto_merge setting allows it; otherwise the merge is the user's.")
     if re.search(r"\bgh\s+api\b", cmd) and re.search(r"statuses", cmd) and "merge-review" in cmd:
         block("Blocked: the factory/merge-review status is set only by `gate merge-review record`.")
+    if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+resume\b", cmd):
+        block("Blocked: lifting a pause is the human's. Ask the user to run /factory:autonomy resume "
+              "(or tap Continue on Telegram).")
     if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+(set|preset)\b", cmd):
         block("Blocked: build autonomy is the human's decision. Ask the user to run "
               "/factory:autonomy themselves.")

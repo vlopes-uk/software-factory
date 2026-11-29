@@ -254,6 +254,21 @@ def cmd_autonomy(args: list[str]) -> None:
         return
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     sub = args[0].lower() if args else "show"
+    if sub in ("pause", "resume"):  # the human's pause: separate from usage-limits pauses (see limits.py)
+        import limits
+        import notify
+        if sub == "pause":
+            reason = " ".join(args[1:])[:200] or "paused by you"
+            limits.user_pause(reason)
+            notify.emit("paused", f"⏸ factory paused: {reason}", milestone=True)
+            print(f"AUTONOMY PAUSED: {reason}. The watcher starts no runs until you run /factory:autonomy resume "
+                  "(or tap Continue on Telegram).")
+        else:
+            lifted = limits.resume_all()
+            notify.emit("resumed", "▶ factory resumed", milestone=True)
+            print("AUTONOMY RESUMED: " + (f"lifted {' and '.join(lifted)}." if lifted else "nothing was paused.")
+                  + " The usage limits are still checked live before each task.")
+        return
     if sub == "preset":
         name = (args[1] if len(args) > 1 else "").lower()
         name = PRESET_ALIASES.get(name, name)
@@ -284,7 +299,8 @@ def cmd_autonomy(args: list[str]) -> None:
         CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         print(f"AUTONOMY SET: {args[1]} = {json.dumps(value)}")
     elif sub != "show":
-        print("AUTONOMY: usage: show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value>")
+        print("AUTONOMY: usage: show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value> "
+              "| pause [reason] | resume")
         return
     eff, warnings = effective_autonomy(json.loads(CONFIG.read_text(encoding="utf-8")))
     print("AUTONOMY " + autonomy_summary(eff))

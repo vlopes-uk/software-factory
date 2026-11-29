@@ -4,7 +4,7 @@ description: Human-only. Show or change how autonomously the build phase runs (a
 disable-model-invocation: true
 model: haiku
 arguments: action key value
-argument-hint: "[show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value>]"
+argument-hint: "[show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value> | pause [reason] | resume]"
 allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *)
 ---
 
@@ -16,7 +16,7 @@ The gate script has already applied the request, before you were invoked:
 
 ## Your job
 
-1. Relay the output above in a short code block.
+1. Relay the output above in a short code block. For `pause` or `resume` (output `AUTONOMY PAUSED` / `AUTONOMY RESUMED`), relay it in one sentence and stop: `pause` stops the watcher starting runs until `resume` (a `/factory:build` the user starts by hand still runs); `resume` lifts that pause and any usage-limits pause (the limits are still checked live, so a real limit pauses again).
 2. Explain the current setting in two or three plain sentences: what `/factory:build` will now do on its own, and where it will stop for the user.
 3. If the user seems unsure, describe the presets in one line each (one command switches all of it):
    - **manual:** the developer opens a PR, then you run QA yourself. Nothing is chained. You start every run.

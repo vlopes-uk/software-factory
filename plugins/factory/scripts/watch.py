@@ -326,11 +326,11 @@ def handle_reply(r: dict) -> None:
         notify.emit("paused", f"⏸ stopped for today, until {limits.hhmm(until)}")
         notify.chat_reply(f"OK: no new runs until {limits.hhmm(until)}.")
     elif action == "pause":
-        notify.update_state(stopped={"until": None, "reason": "paused from Telegram"})
+        limits.user_pause("paused from Telegram")
         notify.emit("paused", "⏸ factory paused from Telegram")
         notify.chat_reply("Paused: the watcher starts no runs until you tap Continue.")
     elif action == "continue":
-        notify.update_state(stopped=None)
+        limits.resume_all()  # Continue lifts every pause, a usage-limits one too: the next check re-reads the limits
         notify.emit("resumed", "▶ factory resumed")
         ok, why = can_start()
         notify.chat_reply("Resumed." + ("" if ok else f" Next run waits: {why}."))
