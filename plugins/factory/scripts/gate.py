@@ -166,11 +166,8 @@ for _p in AUTONOMY_PRESETS.values():
 AUTONOMY_PRESETS["suggest"] = dict(AUTONOMY_PRESETS["assisted"], watcher="suggest")
 AUTONOMY_PRESETS["autonomous"] = dict(AUTONOMY_PRESETS["autopilot"], watcher="start")
 PRESET_ALIASES = {"autonomy-suggest": "suggest", "suggest-only": "suggest", "autonomy": "autonomous"}
-AUTONOMY_PRESETS["manual"]["auto_merge"] = "off"
-AUTONOMY_PRESETS["assisted"]["auto_merge"] = "shadow"
-AUTONOMY_PRESETS["autopilot"]["auto_merge"] = "shadow"  # raise it yourself once shadow mode has earned it
-AUTONOMY_PRESETS["suggest"]["auto_merge"] = "shadow"
-AUTONOMY_PRESETS["autonomous"]["auto_merge"] = "shadow"
+for _p in AUTONOMY_PRESETS.values():  # no preset merges or runs the merge review: turn it on yourself with
+    _p["auto_merge"] = "off"          # `set auto_merge shadow` (then low/normal once shadow mode has earned it)
 NEVER_AUTONOMOUS = {"auto_approve", "planning", "requirements", "architecture",
                     "design", "test_plan", "test-plan", "approve", "merge", "deploy_prod", "prod"}
 DEFAULT_AUTONOMY = {"preset": "assisted"}

@@ -64,7 +64,10 @@ def base_gh(**kw):
 def test_off_shadow_and_settings():
     tmp, env = repo(base_gh(), {"preset": "manual"})
     assert gate(tmp, env, "merge", "api", "31").startswith("MERGE OFF")
-    tmp, env = repo(base_gh())                                       # assisted preset: shadow by default
+    for preset in ("assisted", "autopilot", "suggest", "autonomous"):     # no preset turns auto-merge on
+        tmp, env = repo(base_gh(), {"preset": preset})
+        assert gate(tmp, env, "merge", "api", "31").startswith("MERGE OFF"), preset
+    tmp, env = repo(base_gh(), {"preset": "assisted", "auto_merge": "shadow"})
     out = gate(tmp, env, "merge", "api", "31")
     assert out.startswith("MERGE SHADOW: would hold: the merge review hasn't approved this commit"), out
     assert gate(tmp, env, "merge-review", "record", "api", "31", "approve", SHA[:12], "scope", "matches").startswith(
@@ -77,6 +80,8 @@ def test_off_shadow_and_settings():
     assert gate(tmp, env, "merge-review", "record", "api", "31", "approve", "ffff999", "x").startswith("MERGE REVIEW NOT RECORDED")
     out = gate(tmp, env, "autonomy", "show")
     assert "auto_merge" in out and "off/shadow/low/normal" in out and "shadow mode" in out, out
+    tmp2, env2 = repo(base_gh())
+    assert "no auto-merge" in gate(tmp2, env2, "autonomy", "show")
     hook = PLUGIN / "hooks" / "protect_state.py"
     h = lambda cmd: subprocess.run([sys.executable, str(hook)], capture_output=True, text=True,
                                    input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})).returncode
@@ -136,7 +141,7 @@ def test_hold_reasons():
 def test_shadow_report():
     g = base_gh()
     g[f"pr view 31 --repo {R} --json state,headRefOid,labels"] = {"state": "MERGED", "headRefOid": SHA, "labels": []}
-    tmp, env = repo(g)
+    tmp, env = repo(g, {"preset": "assisted", "auto_merge": "shadow"})
     gate(tmp, env, "merge-review", "record", "api", "31", "approve", SHA, "ok")
     gate(tmp, env, "merge", "api", "31")
     out = gate(tmp, env, "merge", "shadow-report")
