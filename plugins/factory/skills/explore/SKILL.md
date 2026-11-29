@@ -18,7 +18,7 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh label c
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 An **exploration (EXP-NNN)** answers *"is this possible in our app, and how?"* before anyone writes requirements. It lives in `docs/factory/explorations/EXP-NNN-<slug>/` and has three steps, each ending with a human decision:
 

@@ -237,6 +237,11 @@ def cmd_autonomy(args: list[str]) -> None:
         return
     eff, warnings = effective_autonomy(json.loads(CONFIG.read_text(encoding="utf-8")))
     print("AUTONOMY " + autonomy_summary(eff))
+    if "--brief" in args:  # for skills: one line of values, no descriptions
+        print("  " + " ".join(f"{k}={json.dumps(eff[k])}" for k in AUTONOMY_KEYS))
+        for w in warnings:
+            print(f"  WARNING: {w}")
+        return
     for k, (typ, lo, hi, desc) in AUTONOMY_KEYS.items():
         rng = "true/false" if typ is bool else f"{lo}-{hi}"
         print(f"  {k:18} = {json.dumps(eff[k]):6} ({rng})  {desc}")
@@ -765,12 +770,15 @@ def cmd_explore(args: list[str]) -> None:
 
 # ---------------------------------------------------------------- commands
 
-def cmd_config() -> None:
+def cmd_config(brief: bool = False) -> None:
     if not CONFIG.exists():
         print("CONFIG MISSING: run /factory:init to create .factory/config.json")
         return
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    print(json.dumps(cfg, indent=2))
+    if brief:  # for skills: compact, without the autonomy block (shown by `autonomy show`)
+        print("CONFIG " + json.dumps({k: v for k, v in cfg.items() if k != "autonomy"}, separators=(",", ":")))
+    else:
+        print(json.dumps(cfg, indent=2))
     if "OWNER/" in json.dumps(cfg):
         print("WARNING: config.json still has placeholder repo names; fix them via /factory:init.")
     print(f"Stack profile: {PLUGIN_ROOT / 'stack' / (cfg.get('stack', 'dotnet-react-azure') + '.md')}")
@@ -1257,7 +1265,7 @@ def main(argv: list[str]) -> None:
     elif cmd == "autonomy":
         cmd_autonomy([a for a in argv[1:] if a.strip()])
     elif cmd == "config":
-        cmd_config()
+        cmd_config("--brief" in flags)
     elif cmd == "status":
         cmd_status("--brief" in flags)
     elif cmd == "change":

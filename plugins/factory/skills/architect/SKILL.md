@@ -15,7 +15,7 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue l
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 The user's input: $ARGUMENTS
 
