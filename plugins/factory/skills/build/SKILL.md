@@ -29,6 +29,12 @@ A story closes when every task that implements it is closed, which happens when 
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" autonomy show --brief`
 
+## Claude usage limits (read live; thresholds set by the human)
+
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits check`
+
+If this says `LIMITS PAUSE` or `LIMITS PAUSED`, start nothing: relay the line in one sentence and stop.
+
 ## Factory config
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
@@ -71,6 +77,13 @@ Follow the **autonomy settings above exactly**. They're the human's decision. Yo
 
   The user named the task, so no confirmation is needed.
 
+## Usage limits (before starting work)
+
+Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits check --task <owner/repo>#<issue>` right before you **start a task** (its developer) and before each **fix round**. It reads the live usage and predicts the task's share from its estimate.
+- `LIMITS OK`, `LIMITS OFF` or `LIMITS UNAVAILABLE`: go ahead.
+- `LIMITS PAUSE` or `LIMITS PAUSED`: don't start it. Let agents that are already running finish (QA of a PR that's already open may run), then end the remaining chains as ⏸ **Paused** and write the final report. Don't run the check again in this run.
+- **A usage-limit error** (an agent or tool fails with a message about a usage or rate limit, or when it resets): stop that stage's timer with `--result failed`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits pause "usage limit reached"`, start nothing new, and end every chain as ⏸ Paused, so no timer is left running.
+
 ## The chain (per task)
 
 **Time tracking (always, whatever the autonomy).** Wrap every stage with the gate, using the task's issue ref (`<owner/repo>#<issue>`, never the PR number):
@@ -96,6 +109,7 @@ Run this for each started task. Separate tasks' chains can run in parallel, up t
    - ✅ **Ready to merge:** QA passed (or QA is off and the developer's checks passed) **and the last CI verdict for the PR's head is `CI PASSED` or `CI LOAD`**. Give the PR link. After `CI LOAD`, add "re-run the failed CI jobs before merging". Being behind `main` doesn't matter; only a real conflict (`gh pr view --json mergeable` = `CONFLICTING`) needs `/factory:build fix <repo>#N`, which applies the cheap-rebase rules.
    - ⚠️ **Needs you:** QA still requests changes, or CI still has a real failure, after the allowed rounds; or CI hasn't finished after ~40 minutes (say "CI pending"). Give the open issues in 3 lines max and the PR link.
    - ⛔ **Blocked:** the developer asked a question or the gate refused. Give the reason.
+   - ⏸ **Paused:** the usage limits stopped the chain before its next agent. Say where it stopped (for example "QA not run yet" or "fix round 2 not started") and the reset time from the `LIMITS` line.
 6. **Continue** (only if `auto_continue` is true). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks that wait on unmerged work won't show as ready, so the run stops naturally. Stop when nothing is ready or the cap is reached.
 
 ## Dispatch (developer, per task)
@@ -126,6 +140,8 @@ Finish with one table, one row per task started in this run:
 | api#12 T-02 | #31 | ✅ Ready to merge | QA ✓ after 1 fix | 2h → 2.6h | Review & merge on GitHub |
 
 Take the times from `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time report all --export`, run once after the last chain ends (it also refreshes the dashboard data). Then commit the time log, and only that file, in the product repo: `git -C <product repo> add .factory/timelog.jsonl` and `git -C <product repo> commit -m "factory: time log" -- .factory/timelog.jsonl` (skip it if git says there is nothing to commit; never push). Flag any task that went more than 50% over its estimate in one line.
+
+If the run was paused, add one line with the `LIMITS` reason and reset time, and say that paused tasks continue with `/factory:build <ref> fix` (an open PR) or `/factory:build next` after the reset.
 
 Then add one line: "Merging is yours. After you merge, `/factory:status` closes finished stories and epics, and `/factory:build next` continues." For a hotfix task, say instead: "Merge the PR into `hotfix/vX.Y.Z` on GitHub, then run `/factory:hotfix release`."
 

@@ -37,6 +37,8 @@ Usage:
   gate.py spec <api#N | web#N>            spec pack: only the spec excerpts that task references
   gate.py tasks list|next|story S-NN|plan <target> [x]
                                           task readiness for /factory:build (see tasks.py)
+  gate.py limits setup | show | check [--task <ref>] | statusline | pause <why> | resume
+                                          Claude usage limits: read live, pause before them (see limits.py)
   gate.py ci wait <repo> <pr> | fix-format <repo> <pr>
                                           wait for a PR's CI and classify failures; fix formatting (see ci.py)
   gate.py time start|stop <task> <dev|qa|fix> | human <task> <hours> | report [scope] | calibration | export
@@ -129,7 +131,10 @@ AUTONOMY_KEYS = {
     "auto_continue": (bool, None, None, "after a task's chain ends, start the next ready task automatically"),
     "max_tasks_per_run": (int, 1, 10, "cap on tasks one /factory:build run may start (auto_continue)"),
     "max_parallel": (int, 1, 5, "developers running at the same time"),
+    "pause_at_5h_pct": (int, 50, 100, "start no new work once the 5-hour Claude usage window is this % used"),
+    "weekly_reserve_pct": (int, 0, 50, "% of the weekly Claude usage limit always kept for you"),
 }
+BUDGET_DEFAULTS = {"pause_at_5h_pct": 90, "weekly_reserve_pct": 10}
 AUTONOMY_PRESETS = {
     "manual":    {"auto_qa": False, "max_fix_rounds": 0, "confirm_dispatch": True,
                   "auto_continue": False, "max_tasks_per_run": 1, "max_parallel": 1},
@@ -138,6 +143,8 @@ AUTONOMY_PRESETS = {
     "autopilot": {"auto_qa": True, "max_fix_rounds": 2, "confirm_dispatch": False,
                   "auto_continue": True, "max_tasks_per_run": 5, "max_parallel": 3},
 }
+for _p in AUTONOMY_PRESETS.values():  # usage limits are the same whatever the preset
+    _p.update(BUDGET_DEFAULTS)
 NEVER_AUTONOMOUS = {"auto_merge", "auto_approve", "planning", "requirements", "architecture",
                     "design", "test_plan", "test-plan", "approve", "merge", "deploy_prod", "prod"}
 DEFAULT_AUTONOMY = {"preset": "assisted"}
@@ -185,6 +192,7 @@ def autonomy_summary(eff: dict) -> str:
     if eff["auto_continue"]:
         bits.append(f"continues to next ready task (max {eff['max_tasks_per_run']} per run)")
     bits.append(f"max {eff['max_parallel']} in parallel")
+    bits.append(f"pauses at {eff['pause_at_5h_pct']}% of the 5-hour window and keeps {eff['weekly_reserve_pct']}% of the week for you")
     return f"{eff['preset']}: " + ", ".join(bits) + ". Merges and planning approvals always need you."
 
 
@@ -1277,6 +1285,9 @@ def main(argv: list[str]) -> None:
     elif cmd == "time":  # estimates, time spent, calibration, Grafana export (see timelog.py)
         import timelog
         timelog.cmd(argv[1:])
+    elif cmd == "limits":  # Claude usage limits: capture, check before work, pause (see limits.py)
+        import limits
+        limits.cmd(argv[1:])
     elif cmd == "ci":  # wait for a PR's CI, classify failures, fix formatting (see ci.py)
         import ci
         ci.cmd(argv[1:])

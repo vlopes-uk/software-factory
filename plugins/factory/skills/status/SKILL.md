@@ -31,6 +31,12 @@ If the user wants to add a new feature, point them to `/factory:change new <titl
 
 If the build phase is `ready`, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks list` and summarise the open tasks by status (READY / WAITING / IN-REVIEW / BLOCKED / GATED), grouped by story. Then suggest `/factory:build next`, or `/factory:build story S-NN` for a story whose tasks are all ready.
 
+## Claude usage limits
+
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" limits show`
+
+In one or two lines: the 5-hour and weekly usage with their reset times, whether the factory is paused and why, and what it has learned (tokens per agent hour). If there are no readings yet, say once: "Run `bash <plugin>/scripts/gate limits setup` to let the factory see your usage limits."
+
 ## Time: estimates, spent, remaining
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time report all --export`
