@@ -37,6 +37,11 @@ Usage:
   gate.py spec <api#N | web#N>            spec pack: only the spec excerpts that task references
   gate.py tasks list|next|story S-NN|plan <target> [x]
                                           task readiness for /factory:build (see tasks.py)
+  gate.py notify setup <token> | test | status | alert <kind> … | event <type> …
+                                          Telegram alerts and the silent progress channel (see notify.py)
+  gate.py run begin | end [summary]       the run lock (one /factory:build run per product)
+  gate.py watch [add | install | check | --once]
+                                          the watcher: control loop between runs (see watch.py)
   gate.py limits setup | show | check [--task <ref>] | statusline | pause <why> | resume
                                           Claude usage limits: read live, pause before them (see limits.py)
   gate.py ci wait <repo> <pr> | fix-format <repo> <pr>
@@ -1285,6 +1290,15 @@ def main(argv: list[str]) -> None:
     elif cmd == "time":  # estimates, time spent, calibration, Grafana export (see timelog.py)
         import timelog
         timelog.cmd(argv[1:])
+    elif cmd == "notify":  # Telegram alerts and the progress channel (see notify.py)
+        import notify
+        notify.cmd(argv[1:])
+    elif cmd == "run":  # the run lock: one /factory:build run per product at a time (see notify.py)
+        import notify
+        notify.cmd_run([a for a in argv[1:] if a.strip()])
+    elif cmd == "watch":  # the watcher: control loop between runs (see watch.py)
+        import watch
+        watch.cmd(argv[1:])
     elif cmd == "limits":  # Claude usage limits: capture, check before work, pause (see limits.py)
         import limits
         limits.cmd(argv[1:])

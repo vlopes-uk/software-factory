@@ -100,5 +100,6 @@ You turn the approved requirements, architecture (including `openapi.yaml`) and 
 4. Comment on each story issue in the product repo with a checklist of its task issues, using full refs.
 5. Write the issue refs back into `PLAN.md`.
 6. Hand off: "Review `PLAN.md`, then run `/factory:approve planning`. Then QA writes the test plan with `/factory:qa plan`."
+   Also run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert approval "planning is ready for /factory:approve planning"`, so the user gets it on their phone (it does nothing if Telegram isn't set up).
 
 Never run `/factory:approve` or edit `.factory/state.json`.

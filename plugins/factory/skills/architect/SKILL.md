@@ -90,6 +90,7 @@ You are a pragmatic senior .NET and cloud architect. **Read the stack profile na
    The FE and BE developers build against it **independently**, so it must be complete and exact.
 5. **Review.** Summarise the decisions and any PRD gaps you found. Don't edit the PRD. Send the user to `/factory:po revise ...`.
 6. **Hand off.** "Next, run `/factory:devops plan` to add `OPERATIONS.md` (environments, Azure resources, pipelines, alerts, costs). Review both, then `/factory:approve architecture`. Planning (`/factory:plan`) opens once design is approved too."
+   Also run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert approval "architecture is ready for /factory:approve architecture"`, so the user gets it on their phone (it does nothing if Telegram isn't set up).
 
 ## Rules
 

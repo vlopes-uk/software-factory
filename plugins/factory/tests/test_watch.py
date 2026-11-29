@@ -1,0 +1,258 @@
+"""Run: python3 -m pytest plugins/factory/tests -q  (or python3 test_watch.py)"""
+import importlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+GATE = PLUGIN / "scripts" / "gate.py"
+sys.path.insert(0, str(PLUGIN / "scripts"))
+
+R = "me/bk-api"
+
+
+def product_repo(gh=None, notify_cfg=True, extra_fx=None):
+    tmp = tempfile.mkdtemp()
+    subprocess.run(["git", "init", "-q", tmp], check=True)
+    clean = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    subprocess.run([sys.executable, str(GATE), "init"], cwd=tmp, capture_output=True, check=True, env=clean)
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    for k in ("product", "api", "web"):
+        cfg["repos"][k]["github"] = f"me/bk-{k}"
+    cfgp.write_text(json.dumps(cfg))
+    fhome = Path(tmp) / "fhome"
+    fhome.mkdir()
+    if notify_cfg:
+        (fhome / "notify.json").write_text(json.dumps({"bot_token": "1:x", "chat_id": 42, "channel_id": -100,
+                                                       "channel_detail": "steps", "start_runs": True,
+                                                       "summary_hour": 25, "launch": "LAUNCH {dir} {prompt}"}))
+    fx = Path(tmp) / "fx.json"
+    fx.write_text(json.dumps(dict({"gh": gh or {}}, **(extra_fx or {}))))
+    env = {"FACTORY_HOME": str(fhome), "FACTORY_GH_FIXTURE": str(fx), "FACTORY_TG_FIXTURE": str(Path(tmp) / "tg.jsonl"),
+           "CLAUDE_PROJECT_DIR": tmp}
+    return tmp, env, fhome
+
+
+def calls(tmp, method=None):
+    p = Path(tmp) / "tg.jsonl"
+    out = [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+    return [c for c in out if method is None or c["method"] == method]
+
+
+def ghcalls(tmp):
+    p = Path(tmp) / "fx.json.calls"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def gate(tmp, env, *args):
+    return subprocess.run([sys.executable, str(GATE), *args], cwd=tmp, capture_output=True, text=True,
+                          env=dict(os.environ, **env)).stdout
+
+
+def load(env):
+    os.environ.update(env)
+    import gate as g, limits, notify, tasks, watch
+    for m in (g, limits, notify, tasks, watch):
+        importlib.reload(m)
+    tasks._fixture = None
+    return g, limits, notify, watch
+
+
+def test_alerts_buttons_and_off():
+    tmp, env, fhome = product_repo()
+    out = gate(tmp, env, "notify", "alert", "ready", "--task", "api#12", "--pr", f"{R}#31", "QA", "passed,", "CI", "green")
+    assert out.startswith("NOTIFY: ready alert sent"), out
+    msg = calls(tmp, "sendMessage")[-1]["params"]
+    assert msg["chat_id"] == 42 and "api#12: QA passed, CI green" in msg["text"] and "disable_notification" not in msg
+    labels = [b["text"] for b in msg["reply_markup"]["inline_keyboard"][0]]
+    assert labels == ["Merge", "Hold", "Open"], labels
+    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"merge|{R}#31"
+    mids = json.loads((fhome / "messages.json").read_text())
+    assert list(mids.values())[0]["kind"] == "ready" and list(mids.values())[0]["dir"] == tmp
+    tmp2, env2, _ = product_repo(notify_cfg=False)
+    assert gate(tmp2, env2, "notify", "alert", "needs-you", "x").startswith("NOTIFY OFF")
+    assert not calls(tmp2)
+
+
+def test_events_flush_to_silent_channel():
+    tmp, env, fhome = product_repo()
+    gate(tmp, env, "time", "start", "api#12", "dev")
+    gate(tmp, env, "time", "stop", "api#12", "dev", "--result", "pr", "--tokens", "40k")
+    lines = [json.loads(l) for l in (fhome / "events-bk-product.jsonl").read_text().splitlines()]
+    assert [l["type"] for l in lines] == ["stage-start", "pr-opened"], lines
+    assert "40.0k tokens" in lines[1]["text"] and lines[1]["milestone"] and not lines[0]["milestone"]
+    (fhome / "watch.json").write_text(json.dumps({"products": [tmp]}))
+    g, limits, notify, watch = load(env)
+    gs = {}
+    assert notify.flush_channel("bk-product", gs) == 2
+    post = calls(tmp, "sendMessage")[-1]["params"]
+    assert post["chat_id"] == -100 and post["disable_notification"] is True and "development started" in post["text"]
+    assert notify.flush_channel("bk-product", gs) == 0                        # offset kept: nothing twice
+    cfg = json.loads((fhome / "notify.json").read_text())
+    cfg["channel_detail"] = "milestones"
+    (fhome / "notify.json").write_text(json.dumps(cfg))
+    gate(tmp, env, "time", "start", "api#12", "qa")
+    gate(tmp, env, "run", "begin")
+    assert notify.flush_channel("bk-product", gs) == 1                        # only the run start
+    assert "run started" in calls(tmp, "sendMessage")[-1]["params"]["text"]
+
+
+def test_run_lock():
+    tmp, env, fhome = product_repo()
+    assert gate(tmp, env, "run", "begin").startswith("RUN: lock taken")
+    assert gate(tmp, env, "run", "begin").startswith("RUN BUSY")
+    assert gate(tmp, env, "run", "end", "2 tasks").startswith("RUN: lock released")
+    assert gate(tmp, env, "run", "begin").startswith("RUN: lock taken")
+    st = json.loads((fhome / "run-state-bk-product.json").read_text())
+    st["run"]["heartbeat"] = st["run"]["started"] = "2026-01-01T00:00:00Z"   # silent for a long time
+    (fhome / "run-state-bk-product.json").write_text(json.dumps(st))
+    g, limits, notify, watch = load(env)
+    watch.check_lock()
+    assert not notify.run_state().get("run")
+    assert "stopped without finishing" in calls(tmp, "sendMessage")[-1]["params"]["text"]
+
+
+def test_watch_check_main_merged_blocked():
+    run = lambda conclusion, rid: [{"databaseId": rid, "status": "completed", "conclusion": conclusion,
+                                   "workflowName": "api-ci", "url": f"https://x/{rid}", "displayTitle": "T-02 list"}]
+    gh = {f"run list --repo {R} --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle": run("failure", 1),
+          "run list --repo me/bk-web --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle": [],
+          f"pr list --repo {R} --state merged --limit 10 --json number,title,url": [{"number": 30, "title": "old", "url": "u"}],
+          "pr list --repo me/bk-web --state merged --limit 10 --json number,title,url": [],
+          f"issue list --repo {R} --label factory:blocked --state open --json number,title,url,comments":
+              [{"number": 12, "title": "[T-02] list", "url": "https://i/12", "comments": [{"body": "Which sort order?"}]}],
+          "issue list --repo me/bk-web --label factory:blocked --state open --json number,title,url,comments": []}
+    tmp, env, fhome = product_repo(gh)
+    cfg = json.loads((fhome / "notify.json").read_text())
+    cfg["start_runs"] = False
+    (fhome / "notify.json").write_text(json.dumps(cfg))
+    out = gate(tmp, env, "watch", "check")
+    assert out.startswith("WATCH CHECK: main, merged, blocked"), out
+    texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
+    assert any("api main is broken" in t for t in texts) and any("Which sort order?" in t for t in texts), texts
+    assert json.loads((fhome / "run-state-bk-product.json").read_text())["main_broken"] == {R: 1}
+    n = len(calls(tmp, "sendMessage"))
+    gate(tmp, env, "watch", "check")
+    assert len(calls(tmp, "sendMessage")) == n                                 # no repeats
+    fx = json.loads((Path(tmp) / "fx.json").read_text())
+    fx["gh"][f"run list --repo {R} --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle"] = run("success", 2)
+    fx["gh"][f"pr list --repo {R} --state merged --limit 10 --json number,title,url"] = [
+        {"number": 31, "title": "[T-02] list", "url": "u31"}, {"number": 30, "title": "old", "url": "u"}]
+    (Path(tmp) / "fx.json").write_text(json.dumps(fx))
+    gate(tmp, env, "watch", "check")
+    ev = (fhome / "events-bk-product.jsonl").read_text()
+    assert "main is green again" in ev and "merged api#31" in ev and "merged api#30" not in ev
+    assert "main_broken" not in json.loads((fhome / "run-state-bk-product.json").read_text())
+
+
+def test_maybe_start_and_go_skip():
+    tmp, env, fhome = product_repo()
+    g, limits, notify, watch = load(env)
+    outputs = {("limits", "check"): "LIMITS OK: 5h 40%", ("tasks", "plan", "next"): "NEXT: api#12 T-02 (story S-01, must)\n  list\nRunners-up (also ready):\n  READY web#3 T-05"}
+    watch.gate_out = lambda *a: outputs[a]
+    ws = {}
+    assert watch.maybe_start(ws) == "ASKED: api#12"                              # assisted preset: confirm_dispatch
+    assert watch.maybe_start(ws) is None                                          # asked once a day
+    watch.handle_reply({"data": "skip|api#12", "message_id": 1})
+    ws = limits.read_json(watch.wstate_path())
+    assert watch.maybe_start(ws) == "ASKED: web#3"
+    watch.handle_reply({"data": "go|web#3", "message_id": 2})
+    assert ghcalls(tmp)[-1] == f"LAUNCH LAUNCH {tmp} /factory:build web#3"
+    assert watch.maybe_start({}) is None                                          # launched minutes ago
+    notify.update_state(launched=None)
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "autopilot"}
+    cfgp.write_text(json.dumps(cfg))
+    assert watch.maybe_start({}) == "LAUNCH: /factory:build next"
+    notify.update_state(launched=None)
+    outputs[("limits", "check")] = "LIMITS PAUSE: 5h at 91%"
+    assert watch.maybe_start({}) is None
+    outputs[("limits", "check")] = "LIMITS OK"
+    watch.handle_reply({"data": "pause", "message_id": 3})
+    assert watch.maybe_start({}) is None and "paused" in watch.can_start()[1]
+    watch.handle_reply({"data": "continue", "message_id": 4})
+    assert watch.can_start()[0]
+    watch.handle_reply({"data": "stoptoday", "message_id": 5})
+    assert "until" in watch.can_start()[1]
+
+
+def test_replies_answer_hold_rerun_merge_and_auth():
+    view = lambda *paths, labels=(): {"files": [{"path": p, "additions": 3, "deletions": 1} for p in paths],
+                                      "additions": 3, "deletions": 1, "title": "t", "body": "", "baseRefName": "main",
+                                      "labels": [{"name": n} for n in labels]}
+    tmp, env, fhome = product_repo(extra_fx={"pr_view": {f"{R}#31": view("src/Features/List.cs"),
+                                                         f"{R}#32": view("src/Data/Migrations/0002.cs"),
+                                                         f"{R}#33": view("src/a.cs", labels=("hold",))}})
+    out = gate(tmp, env, "notify", "alert", "blocked", "--task", f"{R}#12", "Which", "sort?")
+    assert out.startswith("NOTIFY: blocked alert sent")
+    mid = calls(tmp, "sendMessage")[-1]
+    mid = 1000 + len(calls(tmp))
+    m = json.loads((fhome / "messages.json").read_text())
+    k = list(m)[-1]
+    m[k]["issue"] = f"{R}#12"
+    (fhome / "messages.json").write_text(json.dumps(m))
+    g, limits, notify, watch = load(env)
+    watch.handle_reply({"text": "Newest first", "reply_to": int(k)})
+    gc = ghcalls(tmp)
+    assert gc[0].startswith(f"issue comment 12 --repo {R} --body Newest first") and \
+        gc[1] == f"issue edit 12 --repo {R} --remove-label factory:blocked" and gc[2].startswith("LAUNCH"), gc
+    watch.handle_reply({"data": f"hold|{R}#31", "message_id": 9})
+    watch.handle_reply({"data": f"rerun|{R}|777", "message_id": 9})
+    assert ghcalls(tmp)[-2:] == [f"pr edit 31 --repo {R} --add-label hold", f"run rerun 777 --repo {R} --failed"]
+    assert watch.merge_from_phone(f"{R}#32").startswith("Not merged: me/bk-api#32 touches sensitive files")
+    assert watch.merge_from_phone(f"{R}#33").startswith("Not merged: me/bk-api#33 has the `hold` label")
+    notify.update_state(main_broken={R: 1})
+    assert watch.merge_from_phone(f"{R}#31").startswith("Not merged: main is broken")
+    notify.update_state(main_broken=None)
+    assert watch.merge_from_phone(f"{R}#31") == f"Merged {R}#31 (squash)."
+    assert ghcalls(tmp)[-1] == f"pr merge 31 --repo {R} --squash --delete-branch"
+    # the loop: only your chat id is obeyed; a button is answered and its keyboard removed
+    (Path(tmp) / "tg.jsonl.updates").write_text(json.dumps([
+        {"update_id": 5, "callback_query": {"id": "a", "from": {"id": 999}, "data": f"hold|{R}#31", "message": {"message_id": int(k)}}},
+        {"update_id": 6, "callback_query": {"id": "b", "from": {"id": 42}, "data": "pause", "message": {"message_id": int(k)}}}]))
+    gs = {}
+    watch.poll_telegram(gs, 0)
+    assert gs["tg_offset"] == 7
+    methods = [c["method"] for c in calls(tmp)]
+    assert methods.count("answerCallbackQuery") == 1 and "editMessageReplyMarkup" in methods
+    assert json.loads((fhome / "run-state-bk-product.json").read_text())["stopped"]["reason"] == "paused from Telegram"
+
+
+def test_limits_pause_alerts_once_and_setup_install():
+    tmp, env, fhome = product_repo()
+    gate(tmp, env, "limits", "pause", "usage", "limit", "reached")
+    gate(tmp, env, "limits", "pause", "again")
+    paused = [c for c in calls(tmp, "sendMessage") if "Paused:" in c["params"]["text"]]
+    assert len(paused) == 1 and paused[0]["params"]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Stop today"
+    out = gate(tmp, env, "watch", "install")
+    assert (fhome / "factory-gate.py").exists() and "schtasks /Create /SC ONLOGON" in out
+    assert gate(tmp, env, "watch", "add").startswith("WATCH: bk-product registered")
+    assert json.loads((fhome / "watch.json").read_text())["products"] == [str(Path(tmp).resolve())]
+    out = gate(tmp, env, "watch", "--once")
+    assert out.startswith("WATCH: watching 1 product(s)"), out
+    assert gate(tmp, env, "notify", "status").startswith("NOTIFY: bot @None · chat yes · channel yes (steps)")
+
+
+
+def test_hook_keeps_human_controls():
+    hook = PLUGIN / "hooks" / "protect_state.py"
+    h = lambda cmd: subprocess.run([sys.executable, str(hook)], capture_output=True, text=True,
+                                   input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})).returncode
+    for blocked in ('bash "/p/scripts/gate" limits resume', 'bash "/p/scripts/gate" notify reply \'{"data":"continue"}\'',
+                    'bash "/p/scripts/gate" notify setup 1:abc', 'bash "/p/scripts/gate" watch install',
+                    "echo {} > ~/.factory/run-state-bk.json"):
+        assert h(blocked) == 2, blocked
+    for allowed in ('bash "/p/scripts/gate" limits check --task api#1', 'bash "/p/scripts/gate" notify alert ready x',
+                    'bash "/p/scripts/gate" run end "x"', "cat ~/.factory/limits.json"):
+        assert h(allowed) == 0, allowed
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
