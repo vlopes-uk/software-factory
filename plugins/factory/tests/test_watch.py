@@ -23,6 +23,7 @@ def product_repo(gh=None, notify_cfg=True, extra_fx=None):
     cfg = json.loads(cfgp.read_text())
     for k in ("product", "api", "web"):
         cfg["repos"][k]["github"] = f"me/bk-{k}"
+    cfg["autonomy"] = {"preset": "suggest"}
     cfgp.write_text(json.dumps(cfg))
     fhome = Path(tmp) / "fhome"
     fhome.mkdir()
@@ -127,9 +128,10 @@ def test_watch_check_main_merged_blocked():
               [{"number": 12, "title": "[T-02] list", "url": "https://i/12", "comments": [{"body": "Which sort order?"}]}],
           "issue list --repo me/bk-web --label factory:blocked --state open --json number,title,url,comments": []}
     tmp, env, fhome = product_repo(gh)
-    cfg = json.loads((fhome / "notify.json").read_text())
-    cfg["start_runs"] = False
-    (fhome / "notify.json").write_text(json.dumps(cfg))
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "manual"}                                 # manual: the watcher starts no runs
+    cfgp.write_text(json.dumps(cfg))
     out = gate(tmp, env, "watch", "check")
     assert out.startswith("WATCH CHECK: main, merged, blocked"), out
     texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
@@ -155,7 +157,7 @@ def test_maybe_start_and_go_skip():
     outputs = {("limits", "check"): "LIMITS OK: 5h 40%", ("tasks", "plan", "next"): "NEXT: api#12 T-02 (story S-01, must)\n  list\nRunners-up (also ready):\n  READY web#3 T-05"}
     watch.gate_out = lambda *a: outputs[a]
     ws = {}
-    assert watch.maybe_start(ws) == "ASKED: api#12"                              # assisted preset: confirm_dispatch
+    assert watch.maybe_start(ws) == "ASKED: api#12"                              # suggest preset: Go/Skip first
     assert watch.maybe_start(ws) is None                                          # asked once a day
     watch.handle_reply({"data": "skip|api#12", "message_id": 1})
     ws = limits.read_json(watch.wstate_path())
@@ -166,7 +168,10 @@ def test_maybe_start_and_go_skip():
     notify.update_state(launched=None)
     cfgp = Path(tmp) / ".factory/config.json"
     cfg = json.loads(cfgp.read_text())
-    cfg["autonomy"] = {"preset": "autopilot"}
+    cfg["autonomy"] = {"preset": "autopilot"}                                   # autopilot: the watcher only watches
+    cfgp.write_text(json.dumps(cfg))
+    assert watch.maybe_start({}) is None
+    cfg["autonomy"] = {"preset": "autonomous"}
     cfgp.write_text(json.dumps(cfg))
     assert watch.maybe_start({}) == "LAUNCH: /factory:build next"
     notify.update_state(launched=None)
@@ -235,7 +240,7 @@ def test_limits_pause_alerts_once_and_setup_install():
     assert json.loads((fhome / "watch.json").read_text())["products"] == [str(Path(tmp).resolve())]
     out = gate(tmp, env, "watch", "--once")
     assert out.startswith("WATCH: watching 1 product(s)"), out
-    assert gate(tmp, env, "notify", "status").startswith("NOTIFY: bot @None · chat yes · channel yes (steps)")
+    assert gate(tmp, env, "notify", "status").startswith("NOTIFY: bot @None · chat yes · channel yes (steps) · morning summary")
 
 
 
@@ -289,6 +294,28 @@ def test_setup_token_wins_over_saved_one():
     finally:
         urllib.request.urlopen = orig
         os.environ["FACTORY_TG_FIXTURE"] = env["FACTORY_TG_FIXTURE"]
+
+
+def test_presets_switch_the_watcher_and_start_it():
+    tmp, env, fhome = product_repo()
+    g, limits, notify, watch = load(env)
+    for preset in ("manual", "assisted", "autopilot"):
+        out = gate(tmp, env, "autonomy", "preset", preset)
+        assert "WATCHER" not in out and not watch.can_start()[0], (preset, out)    # the three old presets: watch only
+    out = gate(tmp, env, "autonomy", "preset", "autonomy-suggest")
+    assert "preset 'suggest'" in out and "suggests ready tasks on Telegram" in out and "WATCHER: started" in out, out
+    assert ghcalls(tmp)[-1] == "WATCHER START"
+    assert json.loads((fhome / "watch.json").read_text())["products"] == [str(Path(tmp).resolve())]
+    assert (fhome / "factory-gate.py").exists()
+    assert watch.can_start()[0]
+    out = gate(tmp, env, "autonomy", "preset", "autonomous")
+    assert "the watcher starts runs by itself" in out and "WATCHER: started" in out, out
+    eff = gate(tmp, env, "autonomy", "show", "--brief")
+    assert 'watcher="start"' in eff and "confirm_dispatch=false auto_continue=true" in eff, eff
+    (fhome / "watch.pid").write_text(str(os.getpid()))                          # "running": a live pid
+    import watch as w2
+    w2.running_pid = lambda: 4242
+    assert "running (pid 4242)" in w2.ensure_running()
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

@@ -293,7 +293,6 @@ def cmd_setup(token: str) -> None:
     if channel_id:
         c["channel_id"] = channel_id
     c.setdefault("channel_detail", "steps")
-    c.setdefault("start_runs", True)
     c.setdefault("summary_hour", 8)
     limits.write_json(cfg_path(), c)
     try:
@@ -315,8 +314,8 @@ def cmd_status() -> None:
         print("NOTIFY OFF: run `gate notify setup <bot token>`")
         return
     print(f"NOTIFY: bot @{c.get('bot')} · chat {'yes' if c.get('chat_id') else 'no'} · channel "
-          f"{'yes' if c.get('channel_id') else 'no'} ({c.get('channel_detail', 'steps')}) · watcher starts runs: "
-          f"{'yes' if c.get('start_runs', True) else 'no'} · morning summary at {c.get('summary_hour', 8)}:00")
+          f"{'yes' if c.get('channel_id') else 'no'} ({c.get('channel_detail', 'steps')}) · "
+          f"morning summary at {c.get('summary_hour', 8)}:00 · whether the watcher starts runs: /factory:autonomy")
 
 
 # ---------------------------------------------------------------- entry point
