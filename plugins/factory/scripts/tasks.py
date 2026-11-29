@@ -9,6 +9,8 @@ Reads GitHub (via `gh`) and the local gate state. Run through the gate wrapper:
                                                (next | story S-NN | api#N | web#N | owner/repo#N)
   bash scripts/gate tasks bug-id               next free BUG-NNN id across the api/web repos
   bash scripts/gate tasks hotfix               production hotfix tasks (label `hotfix`) and where each stands
+  bash scripts/gate tasks triage <repo> <pr>   how much QA a PR needs: LIGHT (a cheaper model may review it)
+                                               or FULL. repo: api | web | owner/repo. Never fails: FULL when unsure.
   bash scripts/gate tasks sync [--apply]       close stories whose tasks are all closed, and epics
                                                whose stories are all closed (reopen if new open work
                                                appears). Dry run unless --apply.
@@ -31,7 +33,8 @@ the plan order (T-number in the title), then the issue number.
 Testing: set FACTORY_GH_FIXTURE=<json> to replace gh with
   {"issues": {"owner/repo": [ {number,title,state,labels:[{name}],body} ]},
    "prs":    {"owner/repo": [ {number,body,headRefName} ]},
-   "merged_prs": {"owner/repo": [ {number,body,headRefName,baseRefName} ]}}   (hotfix branches only)
+   "merged_prs": {"owner/repo": [ {number,body,headRefName,baseRefName} ]},   (hotfix branches only)
+   "pr_view": {"owner/repo#N": {title,body,baseRefName,labels:[{name}],additions,deletions,files:[{path,additions,deletions}]}}}
 """
 from __future__ import annotations
 
@@ -91,6 +94,73 @@ def merged_prs(repo: str, base: str) -> list[dict]:
         return [p for p in pool if p.get("baseRefName") == base]
     return _gh_json(["pr", "list", "--repo", repo, "--state", "merged", "--base", base, "--limit", "50",
                      "--json", "number,body,headRefName"])
+
+
+# ---------------------------------------------------------------- QA triage
+
+# Files whose change always gets a full review (contract, data, auth, wiring, dependencies, config, CI).
+TRIAGE_SENSITIVE = re.compile(
+    r"(^|/)(contracts/|openapi\.ya?ml$|Migrations/|.*ModelSnapshot\.cs$|Program\.cs$|[^/]*[Aa]uth[^/]*(/|$)|"
+    r"\.github/|infra/|.*\.bicep$|.*\.csproj$|Directory\.(Packages|Build)\.props$|package(-lock)?\.json$|"
+    r"pnpm-lock\.yaml$|yarn\.lock$|appsettings[^/]*\.json$|\.env[^/]*$|vite\.config\.|src/mocks/|"
+    r"CLAUDE\.md$|\.factory/|docs/factory/)")
+# Files that carry no product behaviour on their own.
+TRIAGE_DOCS_TESTS = re.compile(
+    r"(\.md$|(^|/)docs?/|(^|/)tests?/|\.Tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/|"
+    r"(^|/)locales?/|(^|/)i18n/|\.css$|\.scss$)")
+LIGHT_MAX_LINES = 60
+LIGHT_MAX_FILES = 4
+
+
+def pr_view(repo: str, pr: int) -> dict:
+    global _fixture
+    if os.environ.get("FACTORY_GH_FIXTURE"):
+        _fixture = _fixture or json.loads(open(os.environ["FACTORY_GH_FIXTURE"], encoding="utf-8").read())
+        pool = {k.lower(): v for k, v in _fixture.get("pr_view", {}).items()}
+        if f"{repo}#{pr}".lower() not in pool:
+            raise RuntimeError(f"no PR {repo}#{pr}")
+        return pool[f"{repo}#{pr}".lower()]
+    return _gh_json(["pr", "view", str(pr), "--repo", repo, "--json",
+                     "title,body,baseRefName,labels,additions,deletions,files"])
+
+
+def triage(pr: dict) -> tuple[str, str]:
+    """('LIGHT'|'FULL', reason). LIGHT only for small PRs that touch nothing sensitive."""
+    files = [f.get("path", "") for f in pr.get("files") or []]
+    lines = int(pr.get("additions") or 0) + int(pr.get("deletions") or 0)
+    labels = {l.get("name", "").lower() for l in pr.get("labels") or []}
+    title, body = pr.get("title") or "", pr.get("body") or ""
+    if (pr.get("baseRefName") or "").startswith("hotfix/") or HOTFIX.search(body) or "[hotfix" in title.lower():
+        return "FULL", "hotfix"
+    if "back-merge" in title.lower():
+        return "FULL", "back-merge"
+    if "bug" in labels or re.search(r"^\s*Fixes:\s*BUG-\d+", body, re.M | re.I):
+        return "FULL", "bug fix (needs the fail-before check)"
+    if not files:
+        return "FULL", "no file list"
+    sensitive = [f for f in files if TRIAGE_SENSITIVE.search(f)]
+    if sensitive:
+        return "FULL", "touches " + ", ".join(sensitive[:3]) + (" …" if len(sensitive) > 3 else "")
+    if all(TRIAGE_DOCS_TESTS.search(f) for f in files):
+        return "LIGHT", f"docs, tests or styles only ({len(files)} files, {lines} lines)"
+    if lines <= LIGHT_MAX_LINES and len(files) <= LIGHT_MAX_FILES:
+        return "LIGHT", f"small change ({len(files)} files, {lines} lines)"
+    return "FULL", f"{len(files)} files, {lines} lines"
+
+
+def cmd_triage(args: list[str]) -> None:
+    if len(args) < 3 or not args[2].lstrip("#").isdigit():
+        print("Usage: gate tasks triage <api|web|owner/repo> <pr number>")
+        return
+    repo, pr = args[1], int(args[2].lstrip("#"))
+    try:
+        if "/" not in repo:
+            repo = load_config()["repos"][repo.lower()]["github"]
+        verdict, why = triage(pr_view(repo, pr))
+    except Exception as e:  # never break the skill: when unsure, review fully
+        print(f"TRIAGE: FULL (couldn't read {repo}#{pr}: {e})")
+        return
+    print(f"TRIAGE: {verdict} ({why})")
 
 
 # ---------------------------------------------------------------- model
@@ -346,6 +416,9 @@ def cmd(args: list[str]) -> None:
         else:
             print("TASKS: no target given. Use: next | story S-NN | api#N | web#N")
             return
+    if sub == "triage":  # one PR; needs no task model
+        cmd_triage(args)
+        return
     try:
         data = collect()
     except Exception as e:  # network, auth, config: report, never crash the skill

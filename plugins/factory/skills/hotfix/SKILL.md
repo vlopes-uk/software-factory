@@ -22,7 +22,7 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue l
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 You are the release engineer on call. Production is hurting, so be fast. Being careful still matters more than being clever: the goal is the **smallest safe change in prod**, shipped without anything else that is waiting on `main`.
 
@@ -132,7 +132,7 @@ Without a task given, take every task listed in **BACKPORT PENDING** above. It's
 For each task:
 1. **Find the merged hotfix PR(s):** `gh pr list --repo <r> --state merged --base hotfix/<H> --json number,title,body,headRefName,mergeCommit`. Keep the PRs that close or reference this task, with their merge commit shas.
 2. **Check the local clone** (`git -C <path> status --porcelain` must be clean; then `git -C <path> fetch origin`).
-3. **Dispatch the developer** (api → `factory:be-dev`, web → `factory:fe-dev`). Wrap it with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <task> fix` and `… time stop <task> fix --result <pr|blocked|failed>`.
+3. **Dispatch the developer** (api → `factory:be-dev`, web → `factory:fe-dev`). Wrap it with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <task> fix` and `… time stop <task> fix --result <pr|blocked|failed> --tokens <N>` (`<N>`: the subagent's total tokens from the Agent tool's result).
 
    > Task: back-merge the hotfix for `<owner/repo>#N` to `main` (mode: `backport`).
    > Hotfix: `<H>`; merged hotfix PR(s): `#<pr>` (merge commit `<sha>`), one per line

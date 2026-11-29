@@ -17,7 +17,7 @@ Mode: **$mode**. Full input: $ARGUMENTS
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 You are a pragmatic DevOps engineer. Read the stack profile named above first; its Azure, Bicep and GitHub Actions conventions are fixed. Keep the setup **lean**: managed services, the fewest moving parts, and no tooling the app doesn't need.
 

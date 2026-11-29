@@ -22,6 +22,9 @@ Where the data lives:
   actuals     .factory/timelog.jsonl in the product repo, append-only, written only by this
               script (the hook blocks direct edits). One JSON object per line:
                 {"ts": "...", "event": "start"|"stop", "task": "owner/repo#N", "stage": "dev|qa|fix"}
+                {"ts": "...", "event": "tokens", "task": "owner/repo#N", "stage": "dev|qa|fix", "tokens": 45200}
+                (a stop may carry "tokens" too; tokens count the subagent's whole run, as the Agent
+                tool reports it, and are only ever recorded by the orchestrator, so nothing is counted twice)
                 {"ts": "...", "event": "human", "task": "owner/repo#N", "hours": 7.5, "note": "..."}
   manual QA   estimates: an "Your hours" (or "Estimate") column in the manual-checks table of a
               TEST-PLAN.md, or `time estimate MAN-NN <hours>` (also used to re-estimate);
@@ -33,7 +36,10 @@ Where the data lives:
 
 Usage (through the gate wrapper):
   bash scripts/gate time start <task> <dev|qa|fix>     record a stage start (task: api#N, web#N, owner/repo#N)
-  bash scripts/gate time stop  <task> <dev|qa|fix> [--result pr|blocked|passed|changes|failed]
+  bash scripts/gate time stop  <task> <dev|qa|fix> [--result pr|blocked|passed|changes|failed] [--tokens N]
+                                                       --tokens: the subagent's total tokens (45200, 45.2k, 1.2M);
+                                                       still recorded when the agent already stopped the timer
+  bash scripts/gate time tokens <task> <dev|qa|fix> <N>   record a stage's tokens on their own
   bash scripts/gate time human <task> <hours> [note]   QA's after-the-fact human-dev estimate
   bash scripts/gate time manual [open|all|CR-NNN]       your manual QA checks: status, estimate, time
   bash scripts/gate time start|stop MAN-NN [--result pass|fail]   timer for a manual check
@@ -120,6 +126,24 @@ def parse_hours(text: str | None) -> float | None:
     h = float((m.group(1) or "0").replace(",", "."))
     mins = float((m.group(2) or "0").replace(",", "."))
     return round(h + mins / 60, 2)
+
+
+def parse_tokens(text: str | None) -> int | None:
+    """'45200', '45,200', '45.2k', '1.2M' -> 45200 / 1200000. None if not a token count."""
+    if text is None:
+        return None
+    t = str(text).strip().lower().replace(",", "").replace("_", "").removesuffix("tokens").strip()
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([km]?)$", t)
+    if not m:
+        return None
+    n = float(m.group(1)) * {"": 1, "k": 1_000, "m": 1_000_000}[m.group(2)]
+    return int(round(n))
+
+
+def fmt_tokens(n) -> str:
+    if not n:
+        return "-"
+    return f"{n / 1_000_000:.2f}M" if n >= 1_000_000 else f"{n / 1000:.1f}k" if n >= 1000 else str(int(n))
 
 
 def fmt(h) -> str:
@@ -210,36 +234,57 @@ def read_log() -> list[dict]:
 
 
 def segments(events: list[dict], now: _dt.datetime | None = None) -> dict:
-    """{task: [ {stage, start, end, hours, result, state: closed|running|abandoned} ]}"""
+    """{task: [ {stage, start, end, hours, result, tokens, state: closed|running|abandoned} ]}
+
+    Tokens belong to the stage's latest closed segment (a `tokens` event, or a stop or log that
+    carries them); tokens recorded before any segment of that stage closed get a zero-hour one."""
     now = now or now_dt()
     open_: dict = {}
     out: dict = {}
+    last: dict = {}  # (task, stage) -> latest closed segment
+
+    def tok(e) -> int:
+        v = e.get("tokens")
+        return int(v) if isinstance(v, (int, float)) and v > 0 else 0
+
     for e in events:
         if e.get("event") == "log" and e.get("stage") in STAGES and isinstance(e.get("hours"), (int, float)):
             end = parse_ts(e["ts"])
-            out.setdefault(e.get("task", "").lower(), []).append({
-                "stage": e["stage"], "start": end - _dt.timedelta(hours=float(e["hours"])), "end": end,
-                "hours": round(float(e["hours"]), 3), "result": e.get("result"), "state": "closed"})
+            seg = {"stage": e["stage"], "start": end - _dt.timedelta(hours=float(e["hours"])), "end": end,
+                   "hours": round(float(e["hours"]), 3), "result": e.get("result"), "tokens": tok(e),
+                   "state": "closed"}
+            out.setdefault(e.get("task", "").lower(), []).append(seg)
+            last[(e.get("task", "").lower(), e["stage"])] = seg
             continue
-        if e.get("event") not in ("start", "stop") or e.get("stage") not in STAGES:
+        if e.get("event") not in ("start", "stop", "tokens") or e.get("stage") not in STAGES:
             continue
         key = (e.get("task", "").lower(), e["stage"])
         ts = parse_ts(e["ts"])
-        if e["event"] == "start":
+        if e["event"] == "tokens":
+            if not tok(e):
+                continue
+            if key not in last:
+                seg = {"stage": key[1], "start": ts, "end": ts, "hours": 0.0, "result": None, "tokens": 0,
+                       "state": "closed"}
+                out.setdefault(key[0], []).append(seg)
+                last[key] = seg
+            last[key]["tokens"] += tok(e)
+        elif e["event"] == "start":
             if key not in open_:
                 open_[key] = ts
         elif key in open_:
             start = open_.pop(key)
-            out.setdefault(key[0], []).append({
-                "stage": key[1], "start": start, "end": ts,
-                "hours": round(max((ts - start).total_seconds(), 0) / 3600, 3),
-                "result": e.get("result"), "state": "closed"})
+            seg = {"stage": key[1], "start": start, "end": ts,
+                   "hours": round(max((ts - start).total_seconds(), 0) / 3600, 3),
+                   "result": e.get("result"), "tokens": tok(e), "state": "closed"}
+            out.setdefault(key[0], []).append(seg)
+            last[key] = seg
     for (task, stage), start in open_.items():
         age = (now - start).total_seconds() / 3600
         running = age <= STALE_HOURS
         out.setdefault(task, []).append({
             "stage": stage, "start": start, "end": now if running else None,
-            "hours": round(age, 3) if running else 0.0, "result": None,
+            "hours": round(age, 3) if running else 0.0, "result": None, "tokens": 0,
             "state": "running" if running else "abandoned"})
     for segs in out.values():
         segs.sort(key=lambda s: s["start"])
@@ -409,6 +454,7 @@ def manual_rows(events: list[dict], segs: dict) -> list[dict]:
             "est_agent": est, "est_human": None, "rev_agent": rev, "rev_human": None, "rev_note": None,
             "cur_agent": rev if rev is not None else est, "cur_human": None,
             "actual": spent, "dev": 0.0, "qa": 0.0, "fix": 0.0, "manual": spent, "fix_rounds": 0,
+            "tokens": 0, "tokens_by_stage": {},
             "running": running, "abandoned": sum(1 for x in mine if x["state"] == "abandoned"),
             "segments": mine, "tracked": spent > 0, "posthoc_human": None,
             "created": None, "closed": res[1] if status == "passed" else None,
@@ -471,6 +517,8 @@ def build_model(data: dict | None = None, events: list[dict] | None = None, agen
             "state": t["state"], "status": t.get("status", "done" if t["state"] == "closed" else "open"),
             **est, "cur_agent": cur, "cur_human": cur_h,
             "actual": actual, "dev": by_stage["dev"], "qa": by_stage["qa"], "fix": by_stage["fix"], "manual": 0.0,
+            "tokens": sum(x.get("tokens", 0) for x in mine),
+            "tokens_by_stage": {s: sum(x.get("tokens", 0) for x in mine if x["stage"] == s) for s in AGENT_STAGES},
             "fix_rounds": sum(1 for x in mine if x["stage"] == "fix" and x["state"] != "abandoned"),
             "running": any(x["state"] == "running" for x in mine),
             "abandoned": sum(1 for x in mine if x["state"] == "abandoned"),
@@ -557,8 +605,21 @@ def summarise(rows: list[dict]) -> dict:
             "remaining": round(sum(r["remaining"] or 0 for r in rs if r["state"] != "closed"), 2),
             "forecast": round(sum(r["forecast"] or 0 for r in rs if r["state"] != "closed"), 2),
             "unestimated": sum(1 for r in rs if r["cur_agent"] is None and r["state"] != "closed"),
+            "tokens": sum(r.get("tokens", 0) for r in rs),
         }
     return out
+
+
+def token_summary(rows: list[dict]) -> dict:
+    """Tokens of done, tracked factory tasks: total, per task, per agent hour, and by stage."""
+    rs = [r for r in rows if r["who"] == "agent" and r.get("tokens")]
+    done = [r for r in rs if r["state"] == "closed"]
+    hours = sum(r["actual"] for r in done)
+    by_stage = {s: sum(r["tokens_by_stage"].get(s, 0) for r in rs) for s in AGENT_STAGES}
+    return {"tasks": len(rs), "total": sum(r["tokens"] for r in rs), "done": len(done),
+            "per_task": round(sum(r["tokens"] for r in done) / len(done)) if done else None,
+            "per_hour": round(sum(r["tokens"] for r in done) / hours) if hours else None,
+            "by_stage": by_stage}
 
 
 def table(headers: list[str], body: list[list[str]]) -> None:
@@ -620,6 +681,12 @@ def cmd_report(scope: str, export: bool = False) -> None:
             print(f"  Re-estimates moved the {who} plan from {fmt(t['est_orig'])} to {fmt(t['est'])}.")
         if t["unestimated"]:
             print(f"  WARNING: {t['unestimated']} open {who} item(s) have no estimate and are not in the totals.")
+    tk = token_summary(rows)
+    if tk["total"]:
+        share = " · ".join(f"{s} {round(v / tk['total'] * 100)}%" for s, v in tk["by_stage"].items() if v)
+        print(f"  Tokens (factory tasks {tk['tasks']}): {fmt_tokens(tk['total'])} ({share})"
+              + (f" · per done task {fmt_tokens(tk['per_task'])}" if tk["per_task"] else "")
+              + (f" · per agent hour {fmt_tokens(tk['per_hour'])}" if tk["per_hour"] else ""))
     running = [r for r in rows if r["running"]]
     if running:
         print("  Running now: " + ", ".join(f"{r['ref']} ({r['segments'][-1]['stage']})" for r in running))
@@ -642,10 +709,10 @@ def cmd_report(scope: str, export: bool = False) -> None:
     if done:
         print("\nBIGGEST DEVIATIONS (done tasks, actual vs estimate)")
         done.sort(key=lambda r: abs(r["actual"] - r["cur_agent"]), reverse=True)
-        table(["Task", "Estimate", "Actual", "Dev", "QA", "Fix (rounds)", "Deviation", "Human plan->QA"],
+        table(["Task", "Estimate", "Actual", "Dev", "QA", "Fix (rounds)", "Deviation", "Tokens", "Human plan->QA"],
               [[row_label(r), fmt(r["cur_agent"]), fmt(r["actual"]), fmt(r["dev"]), fmt(r["qa"]),
                 f"{fmt(r['fix'])} ({r['fix_rounds']})" if r["who"] == "agent" else "manual QA",
-                pct(r["actual"], r["cur_agent"]),
+                pct(r["actual"], r["cur_agent"]), fmt_tokens(r.get("tokens")),
                 f"{fmt(r['cur_human'])}->{fmt(r['posthoc_human'])}"] for r in done[:8]])
     over = [r for r in rows if r["state"] != "closed" and r["cur_agent"] and r["actual"] > r["cur_agent"]]
     if over:
@@ -717,7 +784,7 @@ def metrics_path() -> Path:
     return base / "factory.db"
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS tasks (
@@ -726,10 +793,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   est_h REAL, rev_h REAL, cur_h REAL, actual_h REAL, remaining_h REAL, forecast_h REAL,
   deviation_h REAL, deviation_pct REAL, dev_h REAL, qa_h REAL, fix_h REAL, manual_h REAL, fix_rounds INTEGER,
   est_human_h REAL, cur_human_h REAL, posthoc_human_h REAL, factor REAL, tracked INTEGER,
-  created_time INTEGER, closed_time INTEGER, first_start_time INTEGER);
+  created_time INTEGER, closed_time INTEGER, first_start_time INTEGER, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS stages (
   product TEXT, ref TEXT, tid TEXT, who TEXT, scope TEXT, version TEXT, stage TEXT,
-  time INTEGER, end_time INTEGER, hours REAL, result TEXT, state TEXT);
+  time INTEGER, end_time INTEGER, hours REAL, result TEXT, state TEXT, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS burndown (
   product TEXT, scope TEXT, version TEXT, time INTEGER, agent_remaining_h REAL, agent_spent_h REAL,
   your_remaining_h REAL, your_spent_h REAL, done_tasks INTEGER);
@@ -739,7 +806,7 @@ CREATE TABLE IF NOT EXISTS summary (
   product TEXT, scope TEXT, version TEXT, tasks INTEGER, done INTEGER,
   agent_est_h REAL, agent_spent_h REAL, agent_remaining_h REAL, agent_forecast_h REAL,
   your_est_h REAL, your_spent_h REAL, your_remaining_h REAL, your_forecast_h REAL,
-  est_human_h REAL, unestimated INTEGER, time INTEGER);
+  est_human_h REAL, unestimated INTEGER, time INTEGER, agent_tokens INTEGER);
 """
 OLD_TABLES = ("tasks", "stages", "burndown", "calibration", "calibration_history", "summary")
 
@@ -843,12 +910,13 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
                     round(dev / r["cur_agent"] * 100, 1) if dev is not None else None,
                     r["dev"], r["qa"], r["fix"], r["manual"], r["fix_rounds"],
                     r["est_human"], r["cur_human"], r["posthoc_human"], r["factor"], int(r["tracked"]),
-                    epoch(r["created"]), epoch(r["closed"]), epoch(r["first_start"]))
+                    epoch(r["created"]), epoch(r["closed"]), epoch(r["first_start"]), r.get("tokens") or None)
             con.execute(f"INSERT INTO tasks VALUES ({','.join('?' * len(vals))})", vals)
             for x in r["segments"]:
-                con.execute("INSERT INTO stages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (
+                con.execute("INSERT INTO stages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                     product, r["ref"], r["tid"], r["who"], r["scope"], r["version"], x["stage"],
-                    epoch(x["start"]), epoch(x["end"]), x["hours"], x["result"], x["state"]))
+                    epoch(x["start"]), epoch(x["end"]), x["hours"], x["result"], x["state"],
+                    x.get("tokens") or None))
         groups = [("all", "all", rows)]
         groups += [(sc, vers.get(sc, sc), [r for r in rows if r["scope"] == sc]) for sc in sorted({r["scope"] for r in rows})]
         for scope, version, rs in groups:
@@ -856,11 +924,11 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
                 con.execute("INSERT INTO burndown VALUES (?,?,?,?,?,?,?,?,?)", (product, scope, version, *p))
             t = summarise(rs)
             a, y = t["agent"], t["you"]
-            con.execute("INSERT INTO summary VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            con.execute("INSERT INTO summary VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 product, scope, version, t["tasks"], t["done"],
                 a["est"], a["spent"], a["remaining"], a["forecast"],
                 y["est"], y["spent"], y["remaining"], y["forecast"],
-                t["est_human"], a["unestimated"] + y["unestimated"], epoch(now)))
+                t["est_human"], a["unestimated"] + y["unestimated"], epoch(now), a["tokens"] or None))
         for c, g in cal.items():
             con.execute("INSERT INTO calibration VALUES (?,?,?,?,?)", (product, c, g["n"], g["factor"], g["p80"]))
         con.commit()
@@ -928,9 +996,20 @@ def cmd(args: list[str]) -> None:
                            for x in segments(read_log()).get(task, []))
             ev = {"ts": iso(now_dt()), "event": sub, "task": task, "stage": stage}
             result = _opt(args, "--result")
+            tokens = None
+            if sub == "stop" and "--tokens" in args:
+                tokens = parse_tokens(_opt(args, "--tokens"))
+                if tokens is None:
+                    print("TIME: --tokens must be a count like 45200, 45.2k or 1.2M; recorded the stop without it")
             if sub == "stop" and result:
                 ev["result"] = result
+            if sub == "stop" and tokens:
+                ev["tokens"] = tokens
             if sub == "stop" and not was_open:
+                if tokens:  # the agent stopped its own timer first: keep the orchestrator's token count
+                    append({"ts": ev["ts"], "event": "tokens", "task": task, "stage": stage, "tokens": tokens})
+                    print(f"TIME: {stage} on {task} was already stopped; recorded {fmt_tokens(tokens)} tokens")
+                    return
                 print(f"TIME: no running {stage} on {task} (already stopped); nothing to add"
                       + (". To record the result and the time, use `time log`." if stage == "manual" else ""))
                 return
@@ -942,7 +1021,8 @@ def cmd(args: list[str]) -> None:
                 seg = segments(read_log()).get(task, [])
                 last = next((x for x in reversed(seg) if x["stage"] == stage and x["state"] == "closed"), None)
                 print(f"TIME: {stage} on {task} stopped" + (f" ({fmt(last['hours'])})" if last else "")
-                      + (f", result {result}" if result else ""))
+                      + (f", result {result}" if result else "")
+                      + (f", {fmt_tokens(tokens)} tokens" if tokens else ""))
             else:
                 print(f"TIME: {stage} on {task} started")
         elif sub == "log":
@@ -958,6 +1038,13 @@ def cmd(args: list[str]) -> None:
                 ev["result"] = _opt(args, "--result")
             append(ev)
             print(f"TIME: logged {fmt(hours)} of {stage} on {task}" + (f", result {ev['result']}" if "result" in ev else ""))
+        elif sub == "tokens":
+            if len(args) < 4 or args[2].lower() not in AGENT_STAGES or parse_tokens(args[3]) is None:
+                print(f"Usage: gate time tokens <task> <{'|'.join(AGENT_STAGES)}> <N, e.g. 45200 or 45.2k>")
+                sys.exit(2)
+            task, stage, tokens = norm_task(args[1]), args[2].lower(), parse_tokens(args[3])
+            append({"ts": iso(now_dt()), "event": "tokens", "task": task, "stage": stage, "tokens": tokens})
+            print(f"TIME: recorded {fmt_tokens(tokens)} tokens for {stage} on {task}")
         elif sub == "estimate":
             if len(args) < 3 or parse_hours(args[2]) is None:
                 print("Usage: gate time estimate MAN-NN <hours> [note]")

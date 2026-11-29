@@ -142,6 +142,46 @@ def test_flow_report_calibration_export():
         assert db.execute("SELECT count(*) FROM tasks WHERE product='other'").fetchone()[0] == 1
 
 
+
+def test_tokens():
+    import timelog
+    assert timelog.parse_tokens("45200") == 45200
+    assert timelog.parse_tokens("45,200") == 45200
+    assert timelog.parse_tokens("45.2k") == 45200
+    assert timelog.parse_tokens("1.2M") == 1200000
+    assert timelog.parse_tokens("12k tokens") == 12000
+    assert timelog.parse_tokens("lots") is None
+    assert timelog.fmt_tokens(45200) == "45.2k" and timelog.fmt_tokens(1_250_000) == "1.25M"
+    ev = lambda ts, e, stage="dev", **kw: {"ts": ts, "event": e, "task": "o/r#1", "stage": stage, **kw}
+    log = [ev("2026-01-01T10:00:00Z", "start"), ev("2026-01-01T11:00:00Z", "stop", tokens=40000),
+           ev("2026-01-01T11:10:00Z", "start", "qa"), ev("2026-01-01T11:30:00Z", "stop", "qa"),
+           ev("2026-01-01T11:30:05Z", "tokens", "qa", tokens=9000),      # orchestrator after the agent's own stop
+           ev("2026-01-01T12:00:00Z", "tokens", "fix", tokens=5000)]     # no segment yet: zero-hour one
+    segs = timelog.segments(log, timelog.parse_ts("2026-01-01T13:00:00Z"))["o/r#1"]
+    by = {s["stage"]: s for s in segs}
+    assert by["dev"]["tokens"] == 40000 and by["qa"]["tokens"] == 9000
+    assert by["fix"]["tokens"] == 5000 and by["fix"]["hours"] == 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        env = setup_repo(tmp)
+        assert t(tmp, env, "2026-11-02T10:00:00Z", "start", "api#1", "dev")[0] == 0
+        out = t(tmp, env, "2026-11-02T12:00:00Z", "stop", "api#1", "dev", "--result", "pr", "--tokens", "120k")[1]
+        assert "stopped (2h), result pr, 120.0k tokens" in out, out
+        t(tmp, env, "2026-11-02T12:05:00Z", "start", "api#1", "qa")
+        t(tmp, env, "2026-11-02T12:35:00Z", "stop", "api#1", "qa")                       # the agent's own stop
+        out = t(tmp, env, "2026-11-02T12:35:10Z", "stop", "api#1", "qa", "--tokens", "30000")[1]
+        assert "already stopped; recorded 30.0k tokens" in out, out
+        assert "recorded 10.0k tokens" in t(tmp, env, "2026-11-02T13:00:00Z", "tokens", "api#1", "fix", "10k")[1]
+        assert t(tmp, env, "2026-11-02T13:00:00Z", "tokens", "api#1", "fix", "many")[0] == 2
+        out = t(tmp, env, "2026-11-05T14:00:00Z", "report")[1]
+        assert "Tokens (factory tasks 1): 160.0k (dev 75% · qa 19% · fix 6%)" in out, out
+        assert "per done task 160.0k" in out and "per agent hour 64.0k" in out, out
+        t(tmp, env, "2026-11-05T14:00:00Z", "export")
+        db = sqlite3.connect(str(Path(tmp) / "metrics" / "factory.db"))
+        assert db.execute("SELECT tokens FROM tasks WHERE tid='T-01'").fetchone()[0] == 160000
+        assert db.execute("SELECT sum(tokens) FROM stages WHERE ref='api#1'").fetchone()[0] == 160000
+        assert db.execute("SELECT agent_tokens FROM summary WHERE scope='all'").fetchone()[0] == 160000
+        db.close()
+
 def test_manual_checks():
     with tempfile.TemporaryDirectory() as tmp:
         env = setup_repo(tmp)

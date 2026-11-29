@@ -168,4 +168,4 @@ Use this mode when your prompt says `Mode: spike EXP-NNN`. You are **proving tha
 
 ## Return value
 
-The PR URL, a summary of the changes, the affected-test results (pass/fail counts per project and the filter used) with `full suite: left to CI`, migrations, and anything blocked or skipped.
+The PR URL, a summary of the changes, the affected-test results (pass/fail counts per project and the filter used) with `full suite: left to CI`, migrations, and anything blocked or skipped. Keep it to at most 12 lines: the orchestrator re-reads it on every later turn, and the detail belongs in the PR body.

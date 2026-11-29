@@ -921,7 +921,54 @@ def test_hook_exploration_and_spike_guards():
         assert h(w("FINDINGS.md")) == 2
 
 
+def test_qa_triage_and_brief_outputs():
+    import os
+    sys.path.insert(0, str(PLUGIN / "scripts"))
+    import tasks
+    f = lambda *paths, add=10, dele=2, **kw: {"files": [{"path": p} for p in paths], "additions": add,
+                                              "deletions": dele, "title": kw.get("title", "[T-01] x"),
+                                              "body": kw.get("body", "Closes #1"), "baseRefName": kw.get("base", "main"),
+                                              "labels": [{"name": n} for n in kw.get("labels", [])]}
+    assert tasks.triage(f("src/Features/Bookings/List.cs", "tests/Bookings/ListTests.cs"))[0] == "LIGHT"
+    assert tasks.triage(f("README.md", "tests/a.test.ts", add=500))[0] == "LIGHT"              # docs/tests only
+    assert tasks.triage(f("src/a.ts", "src/b.ts", add=200))[0] == "FULL"                       # too big
+    assert tasks.triage(f("src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"))[0] == "FULL"  # too many files
+    for sensitive in ("contracts/openapi.yaml", "src/Api/Program.cs", "src/Data/Migrations/0002_x.cs",
+                      "src/Features/Auth/Login.cs", "src/AuthorizationPolicies.cs", ".github/workflows/ci.yml",
+                      "package.json", "src/Api/Api.csproj", "src/Api/appsettings.Development.json", "src/mocks/handlers.ts"):
+        v, why = tasks.triage(f(sensitive))
+        assert v == "FULL" and "touches" in why, (sensitive, why)
+    assert tasks.triage(f("src/a.ts", labels=["bug"]))[0] == "FULL"
+    assert tasks.triage(f("src/a.ts", base="hotfix/v1.2.3"))[0] == "FULL"
+    assert tasks.triage(f("src/a.ts", title="[BUG-001] back-merge hotfix v1.2.3"))[0] == "FULL"
+    assert tasks.triage(f())[0] == "FULL"                                                        # no file list
+    with tempfile.TemporaryDirectory() as repo:
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        run(repo, "init")
+        cfgp = Path(repo) / ".factory/config.json"
+        cfg = json.loads(cfgp.read_text())
+        for k in ("product", "api", "web"):
+            cfg["repos"][k]["github"] = f"me/bk-{k}"
+        cfgp.write_text(json.dumps(cfg))
+        fx = Path(repo) / "fx.json"
+        fx.write_text(json.dumps({"pr_view": {"me/bk-api#31": f("src/Features/X/A.cs")}}))
+        env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx))
+        T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
+                                      capture_output=True, text=True, env=env).stdout
+        assert T("triage", "api", "31").startswith("TRIAGE: LIGHT (small change (1 files, 12 lines))")
+        assert T("triage", "me/bk-api", "#31").startswith("TRIAGE: LIGHT")
+        assert T("triage", "web", "99").startswith("TRIAGE: FULL (couldn't read me/bk-web#99")
+        assert T("triage", "api").startswith("Usage:")
+        _, out = run(repo, "autonomy", "show", "--brief")
+        assert out.splitlines()[1].strip().startswith("auto_qa=true max_fix_rounds=1"), out
+        assert "automatic developer-fix" not in out                                             # no descriptions
+        _, out = run(repo, "config", "--brief")
+        assert out.startswith("CONFIG {") and "autonomy" not in out.splitlines()[0] and "me/bk-api" in out
+        assert len(out.splitlines()) <= 3
+
+
 if __name__ == "__main__":
+    test_qa_triage_and_brief_outputs()
     test_spec_pack_extracts_only_referenced_specs()
     test_bug_priority_ids_and_story_reopen()
     test_hotfix_tasks_rank_first_skip_gate_and_wait_for_backport()

@@ -16,7 +16,7 @@ Requested: **$ARGUMENTS**
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 A **change request (CR)** is a new feature, or a change to an existing one, that runs through its own small set of phases: requirements → (architecture ∥ design) → planning → test-plan → build. These phases are gated by the human like the main cycle, **without blocking the main build or other CRs**. Its documents are *deltas* and live in `docs/factory/changes/CR-NNN-<slug>/`. Once a CR is approved, `merge` folds them into the main docs.
 

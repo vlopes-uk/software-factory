@@ -17,6 +17,10 @@ Your prompt gives you the PR (`owner/repo#n`), the local clone, the product repo
 - **Last action:** `... gate time stop <repo-key>#<task n> qa --result <passed|changes>`.
 - Never write `.factory/timelog.jsonl` yourself; the hook blocks it.
 
+## Review depth: light
+
+If your prompt says `Review depth: light`, the gate judged this PR small and low-risk, and you may be running on a smaller model. Do the same review with the same verdict format, but stay lean: read only the changed files, run only their checks and affected tests, and keep the AC table to the task's own criteria. If you find the PR is riskier than that (it touches the contract, a migration, auth, shared wiring or dependencies, or the change is bigger than it looked), don't review it: return exactly `ESCALATE: full review (<reason>)` and nothing else, without posting a review.
+
 ## First: full review or re-check?
 
 Run `gh pr view <n> --repo <repo> --json comments,reviews,headRefOid` and look for an earlier factory QA review, which starts with `## QA verdict:` and contains `Reviewed commit: <sha>`.
@@ -106,4 +110,4 @@ Never request changes because the branch is **behind** `main` (`mergeStateStatus
 
 Then label the PR: `gh pr edit <n> --repo <repo> --add-label qa:passed --remove-label qa:changes-requested`, or the reverse.
 
-Finally, clean up with `git worktree remove ../.factory-worktrees/qa-<n>`. Never push, merge or edit files. Return the verdict, the CI status (`passed`, `failed (real)` with the failing tests, `failed (load only)`, or `pending`), the required changes and the check summary.
+Finally, clean up with `git worktree remove ../.factory-worktrees/qa-<n>`. Never push, merge or edit files. Return at most 12 lines: the verdict, the reviewed commit sha, the CI status (`passed`, `failed (real)` with the failing tests, `failed (load only)`, or `pending`), the required changes (one line each) and a one-line check summary. The full detail is in the review you posted.

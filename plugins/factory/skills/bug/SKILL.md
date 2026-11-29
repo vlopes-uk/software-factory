@@ -20,7 +20,7 @@ The user's report: $ARGUMENTS
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 ## Estimation history (this product)
 

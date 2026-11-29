@@ -2,6 +2,7 @@
 name: build
 description: Build factory tasks: dispatch the .NET/React developer subagents and, depending on the autonomy setting, chain QA review and fix rounds. `next`, `story S-NN`, or `api#N`/`web#N`.
 disable-model-invocation: true
+model: sonnet
 arguments: target extra
 argument-hint: "next | story S-NN | <api#N | web#N | owner/repo#N> [fix | no-qa]"
 allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue view *) Bash(gh pr list *) Bash(gh pr view *) Bash(gh pr checks *) Bash(gh run view *) Bash(git -C *)
@@ -26,11 +27,11 @@ A story closes when every task that implements it is closed, which happens when 
 
 ## Build autonomy (set by the human with /factory:autonomy)
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" autonomy show`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" autonomy show --brief`
 
 ## Factory config
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
 
 Task statuses in the selection above:
 - **READY:** can start now
@@ -41,6 +42,13 @@ Task statuses in the selection above:
 - **DONE:** the issue is closed
 
 Trust this selection; don't re-derive it by hand. If it says `TASKS UNAVAILABLE`, relay the reason and ask the user to name the task (`/factory:build api#N`).
+
+## Keep your own context small
+
+You run on Sonnet and only orchestrate: every turn re-reads this whole session, so what you pull in costs tokens for the rest of the run.
+- Never read code, diffs or specs yourself; the agents do that. Read CI only as the CI check step below says (the failing tail, never whole logs). Otherwise read only the agents' returned summaries and the gate's one-line outputs.
+- When a chain ends, keep only its result row for the final report; don't repeat the agents' summaries back.
+- Pass agents paths and refs, not file contents.
 
 Follow the **autonomy settings above exactly**. They're the human's decision. You never change them, never merge a PR, and never approve a planning phase, whatever they say. The word `no-qa` in the user's input turns off `auto_qa` for this run only.
 
@@ -66,12 +74,12 @@ Follow the **autonomy settings above exactly**. They're the human's decision. Yo
 ## The chain (per task)
 
 **Time tracking (always, whatever the autonomy).** Wrap every stage with the gate, using the task's issue ref (`<owner/repo>#<issue>`, never the PR number):
-`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <task> <dev|qa|fix>` right before you dispatch the agent, and `… time stop <task> <dev|qa|fix> --result <pr|blocked|failed|passed|changes>` as soon as it returns. The agents record their own start and stop too; duplicates are ignored. Stop a stage even when the agent failed or was blocked, so no timer is left running.
+`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <task> <dev|qa|fix>` right before you dispatch the agent, and `… time stop <task> <dev|qa|fix> --result <pr|blocked|failed|passed|changes> --tokens <N>` as soon as it returns. `<N>` is the subagent's total token count as the Agent tool's result reports it (for example `45.2k`); leave `--tokens` out only if the result shows none. The agents record their own start and stop too; duplicates are ignored, and your `--tokens` is still recorded when the agent already stopped its timer. Only you record tokens. Stop a stage even when the agent failed or was blocked, so no timer is left running.
 
 Run this for each started task. Separate tasks' chains can run in parallel, up to `max_parallel` developers at once.
 
 1. **Develop.** Dispatch the developer as described under *Dispatch* below. Keep the returned PR number. If the developer reports `factory:blocked` or no PR, the chain ends with **needs you**.
-2. **QA** (only if `auto_qa` is true and `no-qa` wasn't given). Dispatch the **qa-reviewer** subagent (`subagent_type: "factory:qa-reviewer"`) with the same prompt `/factory:qa review` uses: the PR `<owner/repo>#<pr>`, the clone path, the product repo path, the stack profile, and the binding contract / CR folder. For a hotfix, add "Hotfix PR: base `hotfix/vX.Y.Z`".
+2. **QA** (only if `auto_qa` is true and `no-qa` wasn't given). First triage the PR once per task: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks triage <owner/repo> <pr>`. It prints `TRIAGE: LIGHT (…)` for small PRs that touch nothing sensitive, otherwise `TRIAGE: FULL (…)`. Then dispatch the **qa-reviewer** subagent (`subagent_type: "factory:qa-reviewer"`) with the same prompt `/factory:qa review` uses: the PR `<owner/repo>#<pr>`, the clone path, the product repo path, the stack profile, and the binding contract / CR folder. For a hotfix, add "Hotfix PR: base `hotfix/vX.Y.Z`". On `LIGHT`, pass `model: "haiku"` in the Agent call and add "Review depth: light (`<reason>`)" to the prompt; on `FULL` (or if triage printed anything else), use the agent's default model. Re-checks in the fix loop use the same depth. If a light review returns `ESCALATE: full review (…)`, stop its `qa` timer with `--result escalated`, then dispatch QA again at full depth without the model override.
 3. **Fix loop.** While QA says **CHANGES REQUESTED** and fewer than `max_fix_rounds` fix rounds have run for this task in this run:
    - dispatch the same developer in **fix** mode (`mode: fix`, same PR); it reads the QA review on the PR
    - then dispatch QA again on the same PR
@@ -104,7 +112,7 @@ Run this for each started task. Separate tasks' chains can run in parallel, up t
    > Binding contract: `<absolute path chosen in step 2>`; change request: `<CR-NNN or none>`
    > Base branch (hotfix tasks only; otherwise leave this line out): `hotfix/vX.Y.Z`. Follow your Hotfixes section.
    > CI failure (fix mode after a real CI failure only; otherwise leave this line out): `<test name>: <error>`, one line per failing test
-   > Follow your instructions exactly. Return the PR URL, a summary of the changes, the test results, and anything you could not do.
+   > Follow your instructions exactly. Return at most 12 lines: the PR URL, a 2–3 line summary of the changes, one line of test results, and anything you could not do.
 
 ## Final report
 
