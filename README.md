@@ -215,11 +215,11 @@ Commands: `gate time report [all|main|CR-NNN]`, `gate time tokens <task> <stage>
 One-off setup, about 10 minutes, in a terminal (not through Claude: the hook keeps these for you):
 
 1. Install Telegram, open @BotFather, `/newbot`, and copy the token.
-2. Send your new bot `/start`.
+2. Open your new bot and send it `/start` (setup finds your chat from it).
 3. Create a private channel (the progress log), add the bot as an admin, and post anything in it.
 4. `bash <plugin>/scripts/gate notify setup <token>`: finds your chat and the channel, saves `~/.factory/notify.json`. Then `gate notify test`.
 5. In each product repo: `bash <plugin>/scripts/gate watch add`.
-6. `bash <plugin>/scripts/gate watch install`: writes `~/.factory/factory-gate.py` (always runs the newest installed plugin) and prints the `schtasks` line that starts the watcher at Windows logon. Run that line, then `schtasks /Run /TN "factory-watch"`.
+6. `bash <plugin>/scripts/gate watch install`: writes `~/.factory/factory-gate.py` (always runs the newest installed plugin) and prints three lines that put a small launcher in your Windows Startup folder (no admin needed) and start it. The watcher runs in a minimised window called `factory-watch`.
 
 For unattended runs: set `"remoteControlAtStartup": true` in `~/.claude/settings.json` so each run also shows in the Claude app, and make sure the factory's commands are in your permission allowlist, or a run will stop at a prompt (you'll get it on your phone). `~/.factory/notify.json` also takes `start_runs` (default true), `summary_hour` (default 8, the morning summary) and `launch` (a command template with `{dir}` and `{prompt}`; the Windows default opens a new console running `claude "<prompt>"`).
 

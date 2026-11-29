@@ -68,12 +68,13 @@ def tg(method: str, params: dict, timeout: int = 20):
             if up.exists():
                 up.unlink()
             return data
+        if method == "getMe":
+            return {"username": "testbot"}
         if method == "sendMessage":
             n = sum(1 for _ in open(fx, encoding="utf-8"))
             return {"message_id": 1000 + n, "chat": {"id": params.get("chat_id")}}
         return True
-    token = config().get("bot_token") or params.pop("_token", None)
-    params.pop("_token", None)
+    token = params.pop("_token", None) or config().get("bot_token")  # setup's new token wins over a saved one
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
                                  data=json.dumps(params).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
@@ -279,7 +280,7 @@ def cmd_setup(token: str) -> None:
     chat_id = channel_id = None
     for u in ups:
         m = u.get("message") or {}
-        if m.get("chat", {}).get("type") == "private" and (m.get("text") or "").startswith("/start"):
+        if m.get("chat", {}).get("type") == "private":  # /start, or any message you send the bot
             chat_id = m["chat"]["id"]
         post = u.get("channel_post") or (u.get("my_chat_member") or {})
         ch = post.get("chat") or {}
@@ -300,7 +301,7 @@ def cmd_setup(token: str) -> None:
     except OSError:
         pass
     print(f"NOTIFY SETUP: bot @{me.get('username')} saved to {cfg_path()}")
-    print(f"  Your chat: {'found' if c.get('chat_id') else 'NOT FOUND: send the bot /start, then run setup again'}")
+    print(f"  Your chat: {'found' if c.get('chat_id') else 'NOT FOUND: open the bot in Telegram, send it /start, then run setup again'}")
     print(f"  Progress channel: {'found' if c.get('channel_id') else 'NOT FOUND: add the bot to your private channel as an admin, post anything there, then run setup again'}")
     if c.get("chat_id"):
         offset = max((u["update_id"] for u in ups), default=None)
