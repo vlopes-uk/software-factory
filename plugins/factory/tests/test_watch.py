@@ -230,7 +230,7 @@ def test_limits_pause_alerts_once_and_setup_install():
     paused = [c for c in calls(tmp, "sendMessage") if "Paused:" in c["params"]["text"]]
     assert len(paused) == 1 and paused[0]["params"]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Stop today"
     out = gate(tmp, env, "watch", "install")
-    assert (fhome / "factory-gate.py").exists() and "schtasks /Create /SC ONLOGON" in out
+    assert (fhome / "factory-gate.py").exists() and "Startup" in out and "factory-watch.cmd" in out
     assert gate(tmp, env, "watch", "add").startswith("WATCH: bk-product registered")
     assert json.loads((fhome / "watch.json").read_text())["products"] == [str(Path(tmp).resolve())]
     out = gate(tmp, env, "watch", "--once")
@@ -250,6 +250,45 @@ def test_hook_keeps_human_controls():
     for allowed in ('bash "/p/scripts/gate" limits check --task api#1', 'bash "/p/scripts/gate" notify alert ready x',
                     'bash "/p/scripts/gate" run end "x"', "cat ~/.factory/limits.json"):
         assert h(allowed) == 0, allowed
+
+
+def test_setup_finds_chat_from_any_message_and_keeps_settings():
+    tmp, env, fhome = product_repo()
+    cfg = json.loads((fhome / "notify.json").read_text())
+    cfg.pop("chat_id")
+    cfg["start_runs"] = False
+    (fhome / "notify.json").write_text(json.dumps(cfg))
+    (Path(tmp) / "tg.jsonl.updates").write_text(json.dumps([
+        {"update_id": 9, "message": {"chat": {"id": 42, "type": "private"}, "text": "hi"}}]))
+    out = gate(tmp, env, "notify", "setup", "123456:" + "A" * 30)
+    assert "Your chat: found" in out and "Progress channel: found" in out, out
+    saved = json.loads((fhome / "notify.json").read_text())
+    assert saved["chat_id"] == 42 and saved["start_runs"] is False and saved["bot_token"] == "123456:" + "A" * 30
+
+
+def test_setup_token_wins_over_saved_one():
+    tmp, env, fhome = product_repo()
+    g, limits, notify, watch = load(env)
+    seen = {}
+    import urllib.request
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"ok": true, "result": {}}'
+    def fake(req, timeout=0):
+        seen["url"] = req.full_url
+        return Resp()
+    os.environ.pop("FACTORY_TG_FIXTURE", None)
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = fake
+    try:
+        notify.tg("getMe", {"_token": "999:new"})
+        assert "/bot999:new/" in seen["url"], seen                    # not the saved 1:x
+        notify.tg("getMe", {})
+        assert "/bot1:x/" in seen["url"], seen
+    finally:
+        urllib.request.urlopen = orig
+        os.environ["FACTORY_TG_FIXTURE"] = env["FACTORY_TG_FIXTURE"]
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

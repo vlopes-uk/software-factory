@@ -494,11 +494,12 @@ def cmd_install() -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(LAUNCHER, encoding="utf-8", newline="\n")
     py = sys.executable.replace("pythonw", "python")
-    pyw = str(Path(py).with_name("pythonw.exe")) if os.name == "nt" and Path(py).with_name("pythonw.exe").exists() else py
     print(f"WATCH INSTALL: wrote {dest}")
-    print("Windows: create the logon task (run once in a terminal):")
-    print(f'  schtasks /Create /SC ONLOGON /TN "factory-watch" /RL LIMITED /F /TR "\\"{pyw}\\" \\"{dest}\\" watch"')
-    print("Start it now without logging off:  schtasks /Run /TN \"factory-watch\"")
+    print("Windows, start it at every logon (no admin needed), in a terminal:")
+    print('  set "STARTUP=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"')
+    print(f'  echo @start "factory-watch" /min "{py}" "{dest}" watch > "%STARTUP%\\factory-watch.cmd"')
+    print('  "%STARTUP%\\factory-watch.cmd"')
+    print("It runs in a minimised window called factory-watch; close it to stop, delete the .cmd to remove it from logon.")
     print(f"Or run it in a terminal to watch its output:  \"{py}\" \"{dest}\" watch")
 
 
