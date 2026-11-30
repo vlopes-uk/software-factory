@@ -39,6 +39,7 @@ import limits
 DETAIL_MILESTONES = {"pr-opened", "merged", "main-green", "main-broken", "paused", "resumed", "run-begin",
                      "run-end", "alert", "summary", "deployed"}
 LOCK_STALE_MIN = 30
+RUN_TIMER_MAX_H = 3
 
 
 # ---------------------------------------------------------------- config and Telegram
@@ -153,23 +154,43 @@ def messages_path() -> Path:
 
 
 def remember(message_id: int, info: dict) -> None:
-    m = limits.read_json(messages_path())
-    m[str(message_id)] = dict(info, dir=str(gate.ROOT), ts=limits.iso(limits.now_dt()))
-    if len(m) > 300:  # keep the newest
-        m = dict(sorted(m.items(), key=lambda kv: kv[1].get("ts", ""))[-300:])
-    limits.write_json(messages_path(), m)
+    def put(m):
+        m[str(message_id)] = dict(info, dir=str(gate.ROOT), ts=limits.iso(limits.now_dt()))
+        if len(m) > 400:  # keep the newest
+            keep = dict(sorted(m.items(), key=lambda kv: (kv[1] or {}).get("ts", ""))[-400:])
+            m.clear()
+            m.update(keep)
+    limits.update_json(messages_path(), put)
 
 
 BUTTONS = {
     "needs-you": lambda a: ([("Hold", f"hold|{a['pr']}")] if a.get("pr") else []),
-    "ready": lambda a: ([("Merge", f"merge|{a['pr']}"), ("Hold", f"hold|{a['pr']}")] if a.get("pr") else []),
+    "ready": lambda a: ([("Hold", f"hold|{a['pr']}")] if a.get("pr") else []),  # informational: merging is an OK
     "ci-load": lambda a: ([("Rerun", f"rerun|{a['repo']}|{a['run']}")] if a.get("run") else []),
-    "paused": lambda a: [("Stop today", "stoptoday")],
-    "start": lambda a: ([("Go", f"go|{a['task']}"), ("Skip", f"skip|{a['task']}")] if a.get("task") else []),
+    "paused": lambda a: [("Continue", "continue"), ("Stop today", "stoptoday")],
+    "decide": lambda a: ([("✅ OK", f"d|{a['decision']}|ok"), ("✋ Hold", f"d|{a['decision']}|hold")]
+                         if a.get("decision") else []),
     "summary": lambda a: [("Continue", "continue"), ("Pause factory", "pause")],
 }
 ICON = {"needs-you": "⚠️", "blocked": "⛔", "ready": "✅", "ci-load": "🔁", "main-broken": "🚨", "approval": "📋",
-        "paused": "⏸", "start": "▶", "summary": "☀️"}
+        "paused": "⏸", "decide": "❔", "summary": "☀️"}
+GATE_ONLY_KINDS = ("decide", "ready")  # their buttons act: only the gate sends them, after its checks
+
+
+def button_data(data: str) -> str:
+    """Telegram allows 64 bytes of callback data: longer values are stored and replaced by a short id."""
+    if len(data.encode("utf-8")) <= 64:
+        return data
+    import hashlib
+    key = "#" + hashlib.sha1(data.encode("utf-8")).hexdigest()[:12]
+    limits.update_json(messages_path(), lambda m: m.__setitem__("btn:" + key, {"data": data, "ts": limits.iso(limits.now_dt())}))
+    return key
+
+
+def resolve_button(data: str) -> str:
+    if data and data.startswith("#"):
+        return (limits.read_json(messages_path()).get("btn:" + data) or {}).get("data", "")
+    return data
 
 
 def alert(kind: str, text: str, task: str | None = None, pr: str | None = None, url: str | None = None,
@@ -184,7 +205,7 @@ def alert(kind: str, text: str, task: str | None = None, pr: str | None = None, 
     emit("alert", f"{ICON.get(kind, '•')} " + (f"{task}: " if task else "") + text.splitlines()[0], task, url, True)
     if not configured():
         return "NOTIFY OFF: alert logged only (run `gate notify setup` to get it on your phone)"
-    buttons = [{"text": label, "callback_data": data[:64]} for label, data in BUTTONS.get(kind, lambda a: [])(args)]
+    buttons = [{"text": label, "callback_data": button_data(data)} for label, data in BUTTONS.get(kind, lambda a: [])(args)]
     if url:
         buttons.append({"text": "Open", "url": url})
     params = {"chat_id": config()["chat_id"], "text": body[:3900], "disable_web_page_preview": True}
@@ -217,23 +238,23 @@ def run_state() -> dict:
 
 
 def update_state(**kv) -> dict:
-    st = run_state()
-    for k, v in kv.items():
-        if v is None:
-            st.pop(k, None)
-        else:
-            st[k] = v
-    limits.write_json(limits.state_path(), st)
-    return st
+    def apply(st):
+        for k, v in kv.items():
+            if v is None:
+                st.pop(k, None)
+            else:
+                st[k] = v
+    return limits.update_json(limits.state_path(), apply)
 
 
 def heartbeat() -> None:
     """Called by gate commands during a run, so the watcher knows the run is alive. Never raises."""
     try:
-        st = run_state()
-        if st.get("run"):
-            st["run"]["heartbeat"] = limits.iso(limits.now_dt())
-            limits.write_json(limits.state_path(), st)
+        if run_state().get("run"):
+            def beat(st):
+                if st.get("run"):
+                    st["run"]["heartbeat"] = limits.iso(limits.now_dt())
+            limits.update_json(limits.state_path(), beat)
     except Exception:
         pass
 
@@ -245,8 +266,12 @@ def run_alive() -> bool:
     hb = limits.parse_ts(st.get("heartbeat") or st.get("started"))
     if hb and (limits.now_dt() - hb).total_seconds() < LOCK_STALE_MIN * 60:
         return True
-    import timelog  # an agent may work for an hour without calling the gate: its open timer counts
-    return any(s["state"] == "running" for segs in timelog.segments(timelog.read_log()).values() for s in segs)
+    import timelog  # an agent may work for an hour without calling the gate: its open timer counts, but only
+    # for RUN_TIMER_MAX_H, so a crashed agent's timer can't keep the lock alive (and the watcher frozen) for hours
+    limit = limits.now_dt() - _dt.timedelta(hours=RUN_TIMER_MAX_H)
+    started = limits.parse_ts(st.get("started"))
+    return any(s["state"] == "running" and s["start"] > limit and (not started or s["start"] >= started)
+               for segs in timelog.segments(timelog.read_log()).values() for s in segs)
 
 
 def cmd_run(args: list[str]) -> None:
@@ -257,7 +282,7 @@ def cmd_run(args: list[str]) -> None:
                   "starts the next run when it ends.")
             return
         now = limits.iso(limits.now_dt())
-        update_state(run={"started": now, "heartbeat": now, "pid": os.getpid()}, launched=None)
+        update_state(run={"started": now, "heartbeat": now, "pid": os.getpid()}, launched=None, launch_failures=None)
         emit("run-begin", "▶ run started")
         print("RUN: lock taken")
     elif sub == "end":
@@ -353,8 +378,13 @@ def cmd(args: list[str]) -> None:
             print("NOTIFY: test channel line queued (the watcher posts it within a minute)")
         elif sub == "alert":
             kind = args[1] if len(args) > 1 else ""
+            if kind in GATE_ONLY_KINDS:
+                print(f"NOTIFY REFUSED: `{kind}` alerts carry buttons that act, so only the gate sends them "
+                      "(after its checks): use `gate merge` or `gate decide ask`.")
+                return
             if kind not in ICON:
-                print(f"Usage: gate notify alert <{'|'.join(ICON)}> [--task ref] [--pr owner/repo#n] <text>")
+                print(f"Usage: gate notify alert <{'|'.join(k for k in ICON if k not in GATE_ONLY_KINDS)}> "
+                      "[--task ref] [--pr owner/repo#n] <text>")
                 return
             extra = {k: _opt(args, f"--{k}") for k in ("run", "repo") if _opt(args, f"--{k}")}
             print(alert(kind, _text(args[2:]) or kind, _opt(args, "--task"), _opt(args, "--pr"), _opt(args, "--url"), extra))

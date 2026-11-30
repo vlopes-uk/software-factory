@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Auto-merge after an independent review, decided by script, never by the AI. Run through the gate.
+"""Merging, decided by script, never by the AI. Run through the gate.
 
-  bash scripts/gate merge-review record <repo> <pr> approve|hold <sha> <reason…>
-        the merge reviewer's verdict for that exact commit: posts the `factory/merge-review` commit status
-        (GitHub's branch protection can require it) and a PR comment
   bash scripts/gate merge <repo> <pr>
-        merges only if every rule holds, per the autonomy setting `auto_merge`:
-          off      prints MERGE OFF; sends the "ready to merge" alert; you merge
-          shadow   prints MERGE SHADOW (would merge | would hold: reasons), comments on the PR, logs it; you merge
-          low      merges small low-risk PRs only (docs/tests, or front-end ≤ 150 lines)
-          normal   merges anything that passes the rules
-        Rules: open, not a draft, base main; CI green on the head commit; QA passed on that commit; the merge
-        review approved that commit; not conflicting; no `hold` label; at most merge.max_lines (400) changed
-        lines; no sensitive path; no deleted or skipped tests; main not broken.
-        Then `gh pr merge --squash --match-head-commit <sha> --auto --delete-branch` and a PR comment saying why.
-        Prints MERGED, MERGE SHADOW, MERGE HOLD: <reasons> or MERGE OFF.
-  bash scripts/gate merge shadow-report        how shadow calls compare with what you did
+        what happens to a PR that is ready (QA passed, CI green), by mode:
+          manual       the merge is yours on GitHub: prints MERGE YOURS and sends a "ready" alert
+          assisted     checks the rules, then asks for your OK (phone OK / Hold, or /factory:ok in VS Code):
+                       prints MERGE ASK (or MERGE HOLD: <reasons>)
+          autonomous   checks the rules including the independent merge review, and merges:
+                       prints MERGED, MERGE QUEUED (GitHub merges once its required checks pass) or MERGE HOLD;
+                       with `merge off` it asks you instead, like assisted
+        Rules (the same for an auto-merge and for your OK): open, not a draft, base main; CI green on the head
+        commit; QA passed on that commit; not conflicting; no `hold` label; at most merge.max_lines (400) changed
+        lines; no sensitive path; no deleted or skipped tests; main not broken. An auto-merge also needs the
+        merge review's APPROVE for that commit; your OK replaces it.
+        Merges with `gh pr merge --squash --match-head-commit <sha> --auto --delete-branch` and a PR comment.
+  bash scripts/gate merge-review record <repo> <pr> approve|hold <sha> <reason…>
+        the merge reviewer's verdict for that exact commit, recorded only while the task's `review` timer runs
+        (/factory:build starts it around the merge-reviewer dispatch): posts the `factory/merge-review` commit
+        status (branch protection can require it) and a PR comment
   bash scripts/gate merge protect <repo>       print the command that makes GitHub require the review status
   bash scripts/gate rebase <repo> <pr>
         rebase a CONFLICTING PR onto main in a throwaway worktree; resolves contracts/openapi.yaml (main's)
@@ -23,7 +25,8 @@
         When only those files differ from what was reviewed, QA's and the merge review's approvals carry
         over to the new commit. Pushes with --force-with-lease.
 
-Sensitive paths: the defaults below plus `merge.sensitive` (regex list) in .factory/config.json.
+Sensitive paths: the defaults below plus `merge.sensitive` (regex list) in .factory/config.json. Merges that
+touch them are always yours, on GitHub.
 """
 from __future__ import annotations
 
@@ -54,14 +57,12 @@ SENSITIVE = [
 ]
 TEST_FILE = re.compile(r"(\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/)")
 SKIP_ADDED = re.compile(r"^\+.*(\[(Fact|Theory)\([^)]*Skip\s*=|\[Ignore|\b(it|test|describe)\.(skip|fixme)\(|\bx(it|describe)\()")
-DOCS_TESTS = re.compile(r"(\.md$|(^|/)docs?/|\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/)")
 MECHANICAL = re.compile(r"(^|/)(openapi\.ya?ml|CODEMAP\.md)$")
 CONTEXT = "factory/merge-review"
-LOW_MAX_LINES = 150
 
 
 def gh(args, ok=(0,)):
-    if os.environ.get("FACTORY_GH_FIXTURE") and (args[:2] in (["pr", "comment"], ["pr", "merge"])
+    if os.environ.get("FACTORY_GH_FIXTURE") and (args[:2] in (["pr", "comment"], ["pr", "merge"], ["pr", "edit"])
                                                  or (args[0] == "api" and "-f" in args)):
         with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:  # tests: record writes
             f.write(" ".join(args).replace("\n", "\\n") + "\n")
@@ -73,9 +74,14 @@ def cfg() -> dict:
     return json.loads(gate.CONFIG.read_text(encoding="utf-8"))
 
 
-def mode() -> str:
+def settings() -> dict:
     eff, _ = gate.effective_autonomy(cfg())
-    return eff["auto_merge"]
+    return eff
+
+
+def sensitive_files(files: list[str]) -> list[str]:
+    pats = sensitive_patterns()
+    return [f for f in files if any(p.search(f) for p in pats)]
 
 
 def sensitive_patterns() -> list[re.Pattern]:
@@ -85,7 +91,7 @@ def sensitive_patterns() -> list[re.Pattern]:
 
 def pr_view(repo: str, pr: int) -> dict:
     return json.loads(gh(["pr", "view", str(pr), "--repo", repo, "--json",
-                          "number,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,labels,files,"
+                          "number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,labels,files,"
                           "additions,deletions,reviews"]))
 
 
@@ -130,7 +136,13 @@ def cmd_record(repo: str, pr: int, verdict: str, sha: str, reason: str) -> None:
     if verdict not in ("approve", "hold"):
         print("Usage: gate merge-review record <repo> <pr> approve|hold <sha> <reason>")
         return
-    head = pr_view(repo, pr)["headRefOid"]
+    view = pr_view(repo, pr)
+    head = view["headRefOid"]
+    task = task_of(repo, view)
+    if not review_timer_running(task):
+        print(f"MERGE REVIEW NOT RECORDED: no `review` timer is running for {task or 'this PR'}'s task. Only the "
+              "merge reviewer records a verdict, during its dispatch (`gate time start <task> review`).")
+        return
     if not head.startswith(sha) or len(sha) < 7:
         print(f"MERGE REVIEW NOT RECORDED: {sha} is not the PR's head ({head[:12]}). Review the current head.")
         return
@@ -143,6 +155,24 @@ def cmd_record(repo: str, pr: int, verdict: str, sha: str, reason: str) -> None:
     notify.emit("merge-review", f"{'👍' if verdict == 'approve' else '✋'} merge review {verdict} on "
                 f"{repo.split('/')[-1]}#{pr}", url=f"https://github.com/{repo}/pull/{pr}")
     print(f"MERGE REVIEW RECORDED: {verdict} on {head[:12]}")
+
+
+def task_of(repo: str, view: dict) -> str | None:
+    m = re.search(r"(?i)\b(?:closes|fixes|resolves)\s+#(\d+)", view.get("body") or "")
+    return f"{repo}#{m.group(1)}" if m else None
+
+
+def review_timer_running(task: str | None) -> bool:
+    if not task:
+        return False
+    import timelog
+    try:
+        key = timelog.norm_task(task).lower()
+        segs = timelog.segments(timelog.read_log())
+    except Exception:
+        return False
+    return any(s["stage"] == "review" and s["state"] == "running"
+               for t, ss in segs.items() if str(t).lower() == key for s in ss)
 
 
 def review_ok(repo: str, pr: int, head: str) -> bool:
@@ -186,7 +216,9 @@ def diff_findings(repo: str, pr: int) -> list[str]:
     return sorted(set(out))
 
 
-def reasons_for(repo: str, pr: int, view: dict, kind: str | None) -> list[str]:
+def reasons_for(repo: str, pr: int, view: dict, need_review: bool = True) -> list[str]:
+    """Why this PR may not merge now. The same rules for an auto-merge and for your OK; only an auto-merge
+    also needs the merge review (`need_review`)."""
     r = []
     head = view["headRefOid"]
     if view.get("state") != "OPEN":
@@ -207,92 +239,84 @@ def reasons_for(repo: str, pr: int, view: dict, kind: str | None) -> list[str]:
         r.append("CI not green on the head commit: " + ", ".join(f"{c['name']}={c.get('bucket')}" for c in cs if c.get("bucket") != "pass")[:120])
     if not qa_ok(view, repo, pr):
         r.append("QA hasn't passed this commit")
-    if not review_ok(repo, pr, head):
+    if need_review and not review_ok(repo, pr, head):
         r.append("the merge review hasn't approved this commit")
     lines = int(view.get("additions") or 0) + int(view.get("deletions") or 0)
     max_lines = int((cfg().get("merge") or {}).get("max_lines", 400))
     if lines > max_lines:
         r.append(f"{lines} changed lines (limit {max_lines})")
     files = [f.get("path", "") for f in view.get("files") or []]
-    pats = sensitive_patterns()
-    sens = [f for f in files if any(p.search(f) for p in pats)]
+    sens = sensitive_files(files)
     if sens:
         r.append("sensitive: " + ", ".join(sens[:4]) + (" …" if len(sens) > 4 else ""))
     r += diff_findings(repo, pr)
     if notify.run_state().get("main_broken"):
         r.append("main is broken")
-    if mode() == "low" and not r:
-        if not (all(DOCS_TESTS.search(f) for f in files) or (kind == "web" and lines <= LOW_MAX_LINES)):
-            r.append(f"auto_merge is `low`: only docs/tests or front-end PRs up to {LOW_MAX_LINES} lines")
     return r
 
 
+def do_merge(repo: str, pr: int, head: str, why: str) -> str:
+    """Merge (squash) exactly `head`. Returns MERGED or MERGE QUEUED, from GitHub's answer."""
+    short = f"{repo.split('/')[-1]}#{pr}"
+    gh(["pr", "merge", str(pr), "--repo", repo, "--squash", "--match-head-commit", head, "--auto", "--delete-branch"])
+    try:
+        state = json.loads(gh(["pr", "view", str(pr), "--repo", repo, "--json", "state"])).get("state")
+    except (RuntimeError, ValueError):
+        state = None
+    merged = state == "MERGED"
+    gh(["pr", "comment", str(pr), "--repo", repo, "--body",
+        f"## Factory merge\nCommit: {head}\n\n{'Merged' if merged else 'Queued to merge'} (squash): {why}"])
+    append("auto-merges", {"repo": repo, "pr": pr, "sha": head, "why": why[:200], "merged": merged})
+    notify.emit("factory-merged", f"🔀 {'merged' if merged else 'queued to merge'} {short}", url=f"https://github.com/{repo}/pull/{pr}")
+    if merged:
+        return f"MERGED: {short} (squash, {head[:12]})"
+    return (f"MERGE QUEUED: {short} ({head[:12]}): GitHub merges it once its required checks pass "
+            "(the factory reports it as merged when the watcher sees it)")
+
+
 def cmd_merge(repo_arg: str, pr: int) -> None:
-    repo, kind, _ = ci.resolve(repo_arg)
-    m = mode()
+    repo, _kind, _ = ci.resolve(repo_arg)
+    eff = settings()
     view = pr_view(repo, pr)
     head = view["headRefOid"]
     title = (view.get("title") or "")[:80]
-    task = None
     short = f"{repo.split('/')[-1]}#{pr}"
-    if m == "off":
-        notify.alert("ready", f"{short} ready to merge: {title}", pr=f"{repo}#{pr}")
-        print("MERGE OFF: auto_merge is off; the merge is yours (alert sent).")
+    ref = f"{repo}#{pr}"
+    if eff["preset"] == "manual":
+        notify.alert("ready", f"{short} ready to merge: {title}. The merge is yours, on GitHub.", pr=ref)
+        print("MERGE YOURS: manual mode; merge it on GitHub (alert sent).")
         return
-    reasons = reasons_for(repo, pr, view, kind)
-    if m == "shadow":
-        verdict = "would hold" if reasons else "would merge"
-        append("shadow", {"repo": repo, "pr": pr, "sha": head, "verdict": verdict, "reasons": reasons})
-        gh(["pr", "comment", str(pr), "--repo", repo, "--body",
-            f"## Factory shadow merge: {verdict}\nCommit: {head}\n" + "".join(f"\n- {x}" for x in reasons)
-            + "\n\n_Shadow mode: nothing was merged. The merge is yours._"])
-        notify.alert("ready", f"{short} {title}\nShadow: {verdict}" + (": " + "; ".join(reasons) if reasons else ""),
-                     pr=f"{repo}#{pr}")
-        print(f"MERGE SHADOW: {verdict}" + (": " + "; ".join(reasons) if reasons else ""))
-        return
+    auto = eff["merge"] and not eff["ask"]
+    reasons = reasons_for(repo, pr, view, need_review=auto)
     if reasons:
-        notify.alert("needs-you", f"{short} not auto-merged: " + "; ".join(reasons), pr=f"{repo}#{pr}")
+        notify.alert("needs-you", f"{short} not merged: " + "; ".join(reasons), pr=ref)
         print("MERGE HOLD: " + "; ".join(reasons))
         return
-    gh(["pr", "merge", str(pr), "--repo", repo, "--squash", "--match-head-commit", head, "--auto", "--delete-branch"])
-    gh(["pr", "comment", str(pr), "--repo", repo, "--body",
-        f"## Factory auto-merge\nCommit: {head}\n\nMerged (squash) under `auto_merge: {m}`: CI green, QA passed and "
-        "the merge review approved this commit; no sensitive paths, no deleted or skipped tests, main green."])
-    append("auto-merges", {"repo": repo, "pr": pr, "sha": head, "title": title})
-    notify.emit("merged", f"🔀 auto-merged {short}: {title}", url=f"https://github.com/{repo}/pull/{pr}")
-    print(f"MERGED: {short} (squash, {head[:12]})")
-
-
-def cmd_shadow_report() -> None:
-    latest = {}
-    for r in read_log("shadow"):
-        latest[(r["repo"], r["pr"])] = r
-    if not latest:
-        print("SHADOW REPORT: no shadow calls yet.")
+    if auto:
+        print(do_merge(repo, pr, head, "CI green, QA passed and the merge review approved this commit; no sensitive "
+                                       "paths, no deleted or skipped tests, main green."))
         return
-    agree = total = 0
-    rows = []
-    for (repo, pr), r in sorted(latest.items()):
-        try:
-            v = json.loads(gh(["pr", "view", str(pr), "--repo", repo, "--json", "state,headRefOid,labels"]))
-        except RuntimeError:
-            continue
-        labels = {l.get("name") for l in v.get("labels") or []}
-        if v.get("state") == "MERGED":
-            you = "merged as reviewed" if v.get("headRefOid") == r["sha"] else "changed it, then merged"
-        elif v.get("state") == "CLOSED":
-            you = "closed it"
-        elif "hold" in labels:
-            you = "put it on hold"
-        else:
-            continue  # still open: no decision yet
-        total += 1
-        ok = (r["verdict"] == "would merge") == (you == "merged as reviewed")
-        agree += ok
-        rows.append(f"  {repo.split('/')[-1]}#{pr}: shadow {r['verdict']}, you {you}{'' if ok else '  ← differs'}")
-    print(f"SHADOW REPORT: {agree}/{total} calls match what you did" + (f" ({round(agree / total * 100)}%)" if total else ""))
-    for row in rows[-20:]:
-        print(row)
+    print("MERGE ASK: " + decide_ask(ref, head, f"Merge {short}? {title}\nQA ✓ · CI ✓ · no sensitive files"))
+
+
+def decide_ask(ref: str, head: str, text: str) -> str:
+    import decide
+    return decide.ask("merge", ref, text, sha=head, url=f"https://github.com/{ref.replace('#', '/pull/')}")
+
+
+def merge_with_ok(repo: str, pr: int, sha: str | None, by: str) -> str:
+    """Your OK to merge (phone or VS Code): the same rules as an auto-merge, minus the merge review."""
+    view = pr_view(repo, pr)
+    head = view["headRefOid"]
+    short = f"{repo.split('/')[-1]}#{pr}"
+    if sha and head != sha:
+        again = decide_ask(f"{repo}#{pr}", head, f"Merge {short}? It changed since you were asked "
+                           f"({sha[:7]} → {head[:7]}).")
+        return f"Not merged: {short} changed since you were asked; asked again ({again.split(':')[0]})."
+    reasons = reasons_for(repo, pr, view, need_review=False)
+    if reasons:
+        return f"Not merged: {short}: " + "; ".join(reasons) + ". If you still want it, merge it on GitHub."
+    return do_merge(repo, pr, head, f"your OK ({by}); CI green, QA passed, no sensitive paths, main green.")
 
 
 def cmd_protect(repo_arg: str) -> None:
@@ -416,9 +440,7 @@ def cmd(args: list[str]) -> None:
     args = [a for a in args if a.strip()]
     pos = _pos(args)
     try:
-        if pos and pos[0] == "shadow-report":
-            cmd_shadow_report()
-        elif pos and pos[0] == "protect" and len(pos) > 1:
+        if pos and pos[0] == "protect" and len(pos) > 1:
             cmd_protect(pos[1])
         elif len(pos) >= 2 and pos[1].lstrip("#").isdigit():
             cmd_merge(pos[0], int(pos[1].lstrip("#")))

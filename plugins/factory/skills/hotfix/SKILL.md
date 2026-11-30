@@ -79,7 +79,7 @@ The task's issue body must **start** with this line, because the build orchestra
 Hotfix: <H> (base: hotfix/<H>)
 ```
 
-- Create the `hotfix` label if it's missing (`gh label create hotfix --color b60205 --force --description "Production hotfix"`).
+- The `hotfix` label comes with the factory's labels; if it's missing, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" labels ensure`.
 - **New issue:** the body from the bug skill's draft, with the hotfix line on top. Labels: `factory:task`, `bug`, `be`/`fe`, `severity:<level>`, `hotfix`. Show the draft and ask "Create it? (go / edit)".
 - **Existing issue:** after "go", `gh issue edit <n> --repo <r> --add-label hotfix --body-file <file>`, where the file is the current body with the hotfix line prepended.
 - In the fix requirements, replace "FAILS on the current `main`" with "**FAILS on `<P>`** (what prod runs)".
@@ -132,15 +132,7 @@ Without a task given, take every task listed in **BACKPORT PENDING** above. It's
 For each task:
 1. **Find the merged hotfix PR(s):** `gh pr list --repo <r> --state merged --base hotfix/<H> --json number,title,body,headRefName,mergeCommit`. Keep the PRs that close or reference this task, with their merge commit shas.
 2. **Check the local clone** (`git -C <path> status --porcelain` must be clean; then `git -C <path> fetch origin`).
-3. **Dispatch the developer** (api → `factory:be-dev`, web → `factory:fe-dev`). Wrap it with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <task> fix` and `… time stop <task> fix --result <pr|blocked|failed> --tokens <N>` (`<N>`: the subagent's total tokens from the Agent tool's result).
-
-   > Task: back-merge the hotfix for `<owner/repo>#N` to `main` (mode: `backport`).
-   > Hotfix: `<H>`; merged hotfix PR(s): `#<pr>` (merge commit `<sha>`), one per line
-   > Product repo (specs, read-only for you): `<absolute path of the current directory>`
-   > Code repo clone: `<absolute path of the clone>` (GitHub: `<owner/repo>`)
-   > Stack profile: `${CLAUDE_PLUGIN_ROOT}/stack/dotnet-react-azure.md`
-   > Binding contract: `<absolute path of docs/factory/02-architecture/openapi.yaml>`; change request: none
-   > Follow your instructions exactly. Return the PR URL, the cherry-picked commits, any conflicts you resolved, and the test results.
+3. **Dispatch the developer:** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" prompt dev <task> --mode backport --extra "Hotfix: <H>; merged hotfix PR(s): #<pr> (merge commit <sha>)"` (one `--extra` per PR). On `PROMPT BLOCKED`, relay it and stop. Wrap the dispatch with `… time start <task> fix` and `… time stop <task> fix --result <pr|blocked|failed> --tokens <N>` (`<N>`: the subagent's total tokens from the Agent tool's result), and call the Agent tool with its `AGENT:` line and the prompt after `PROMPT:`, verbatim.
 
 4. **Then the usual chain:** read `${CLAUDE_PLUGIN_ROOT}/skills/build/SKILL.md`, section **"The chain (per task)"**, and run its steps 2–5 for this PR (QA per the autonomy setting, fix rounds, the CI check, the end state).
 5. **Report:** the back-merge PR. When the human merges it into `main`, the issue closes, and `/factory:devops release` is unblocked. Update the `ops/RELEASES.md` entry to `Back-merge: <PR link>` (offer the commit). Mention that the human may delete `hotfix/<H>` once it's on `main` and released; the tag stays.

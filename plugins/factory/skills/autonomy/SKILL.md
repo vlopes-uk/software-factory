@@ -1,14 +1,14 @@
 ---
 name: autonomy
-description: Human-only. Show or change how autonomously the build phase runs (auto QA, fix rounds, confirmations, auto-continue, usage limits, auto-merge). Planning approvals, prod releases and sensitive-path merges always stay with the human.
+description: Human-only. Show or change the factory's mode (manual, assisted, autonomous), fine-tune it, or pause and resume the factory. The mode is the go-ahead; phase approvals, prod releases and sensitive-path merges always stay with the human.
 disable-model-invocation: true
 model: haiku
 arguments: action key value
-argument-hint: "[show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value>]"
+argument-hint: "[show | manual | assisted | autonomous | set <key> <value> | pause [reason] | resume]"
 allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *)
 ---
 
-# Build autonomy
+# The factory's mode
 
 The gate script has already applied the request, before you were invoked:
 
@@ -16,17 +16,13 @@ The gate script has already applied the request, before you were invoked:
 
 ## Your job
 
-1. Relay the output above in a short code block.
-2. Explain the current setting in two or three plain sentences: what `/factory:build` will now do on its own, and where it will stop for the user.
-3. If the user seems unsure, describe the presets in one line each (one command switches all of it):
-   - **manual:** the developer opens a PR, then you run QA yourself. Nothing is chained. You start every run.
-   - **assisted** (default): QA runs automatically on each PR, with 1 automatic fix round. Starting tasks still asks for "go". You start every run.
-   - **autopilot:** QA runs automatically, with up to 2 fix rounds. Ready tasks start without asking, and the run continues to the next ready task (max 5 per run, 3 in parallel). You start the run.
-   - **suggest** (also `autonomy-suggest`): like assisted, plus the always-on watcher suggests each ready task on Telegram (Go/Skip) and starts the run when you tap Go. Starts the watcher if it isn't running.
-   - **autonomous:** like autopilot, plus the watcher starts runs by itself whenever nothing is running, the factory isn't paused and the usage limits allow it. Starts the watcher if it isn't running.
+1. Relay the output above in a short code block. For `pause` or `resume` (`AUTONOMY PAUSED` / `AUTONOMY RESUMED`), relay it in one sentence and stop: `pause` stops the watcher starting runs until `resume` (a `/factory:build` the user starts by hand still runs); `resume` lifts that pause and any usage-limits pause (the limits are still checked live, so a real limit pauses again).
+2. Explain the current mode in two or three plain sentences: what happens on its own, and where it stops for the user. The mode is the go-ahead:
+   - **manual:** the user starts every step: `/factory:build`, then `/factory:qa pr`, fixes, and the merge on GitHub.
+   - **assisted** (default): the factory runs each task's steps (developer → CI → QA → 1 fix round) and **asks for the user's OK** before it starts a task and before it merges, on the phone (OK / Hold) or with `/factory:ok` / `/factory:hold` in VS Code. After each OK it carries on. The watcher offers the next ready task.
+   - **autonomous:** the same loop without the questions: it starts ready tasks, does up to 2 fix rounds, goes on to the next task, and merges PRs that pass the merge rules and an independent merge review. It asks only when a rule holds a merge back. `set merge off` keeps every merge the user's; `set watcher off` means it only continues runs the user starts.
+   If the output has a `NOTE:` or `WATCHER:` line, relay it.
+3. Fine-tuning, if the user seems to want it: `/factory:autonomy set <key> <value>` with `max_fix_rounds`, `max_parallel`, `max_tasks_per_run`, `auto_qa`, `watcher`, `merge`, `pause_at_5h_pct`, `weekly_reserve_pct`. Switching mode clears them.
+4. Always add: "Phase approvals, production deploys and merges of PRs that touch sensitive files always need you, whatever the mode."
 
-   All presets keep auto-merge off (manual) or in shadow mode until the user runs `set auto_merge normal`. If the output has a `WATCHER:` line, relay it.
-   Fine-tune with `/factory:autonomy set <key> <value>`, for example `set max_fix_rounds 2`.
-4. Always add: "Planning approvals, production deploys and merges of PRs that touch sensitive files always need you, whatever the setting. `auto_merge` (off / shadow / low / normal) decides the rest; `bash <plugin>/scripts/gate merge shadow-report` shows how shadow mode's calls compare with yours."
-
-You must never change autonomy yourself. The plugin's hook blocks agents from doing so.
+You must never change the mode yourself. The plugin's hook blocks agents from doing so.

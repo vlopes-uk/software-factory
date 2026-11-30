@@ -17,9 +17,14 @@ autonomy settings `pause_at_5h_pct` (default 90) and `weekly_reserve_pct` (defau
           LIMITS OFF: …         no readings at all (status line not installed): not checked, go ahead
         With a task (its estimate is read from the issue) or --hours, it also predicts that task's share of
         each window from what past tasks cost: tokens per agent hour (the timelog) × % per token (learned
-        from readings before and after). A stale reading (older than 30 minutes) pauses rather than guesses.
-  bash scripts/gate limits pause <reason>  record a pause until the 5-hour reset (for example after a limit error)
-  bash scripts/gate limits resume          clear the pause
+        from readings before and after).
+        An old reading (older than 30 minutes) never blocks work by itself: only a Claude Code session refreshes
+        it, so after an idle spell every reading is old and pausing on that alone deadlocks the factory (no run
+        starts, so nothing refreshes it). The last known values are judged instead (a window whose reset has
+        passed counts as 0%), and a real limit error mid-run still pauses (`limits pause`).
+  bash scripts/gate limits pause <reason>  ONLY after a usage-limit error: record a pause until the 5-hour reset.
+                                           A pause the human asks for is `gate autonomy pause` (no end time).
+  bash scripts/gate limits resume          clear the pause (human-only; also done by /factory:autonomy resume)
   bash scripts/gate limits statusline [--then <command>]   what the status line runs (stdin: Claude Code's JSON)
 
 Files (per user, not per repo): ~/.factory/limits.json (last reading), limits-history.jsonl (samples for
@@ -39,6 +44,7 @@ from pathlib import Path
 import gate
 
 STALE_MIN = 30
+LIFT = "lift it early with /factory:autonomy resume"
 MIN_TOKENS_DELTA = 5000
 WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 
@@ -149,9 +155,43 @@ def read_json(p: Path) -> dict:
 
 def write_json(p: Path, data: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     os.replace(tmp, p)
+
+
+def update_json(p: Path, fn) -> dict:
+    """Read-modify-write under a lock file, so parallel writers (heartbeats, a pause tap, the watcher) never
+    lose each other's changes. `fn(data)` changes the dict in place. Returns the new content."""
+    import time
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lock = p.with_name(p.name + ".lock")
+    deadline = time.monotonic() + 10
+    fd = None
+    while fd is None:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:  # a writer that died leaves its lock: take it over after 30 seconds
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{lock.name} is locked")
+            time.sleep(0.05)
+    try:
+        data = read_json(p)
+        fn(data)
+        write_json(p, data)
+        return data
+    finally:
+        os.close(fd)
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 def state_path() -> Path:
@@ -256,12 +296,11 @@ def task_hours(task: str | None, hours: str | None) -> float | None:
     import timelog
     full = timelog.norm_task(task)
     repo, num = full.rsplit("#", 1)
-    if os.environ.get("FACTORY_GH_FIXTURE"):
-        fx = json.loads(open(os.environ["FACTORY_GH_FIXTURE"], encoding="utf-8").read())
-        pool = {k.lower(): v for k, v in fx.get("issues", {}).items()}.get(repo, [])
-        body = next((i.get("body", "") for i in pool if str(i.get("number")) == num), "")
-    else:
-        body = tasks._gh_json(["issue", "view", num, "--repo", repo, "--json", "body"]).get("body", "")
+    import ghx
+    try:
+        body = ghx.issue(repo, int(num), "body").get("body", "")
+    except RuntimeError:
+        body = ""
     est = timelog.parse_estimates(body or "")
     return est["rev_agent"] if est["rev_agent"] is not None else est["est_agent"]
 
@@ -270,10 +309,9 @@ def task_hours(task: str | None, hours: str | None) -> float | None:
 
 def pause(reason: str, until: _dt.datetime | None) -> None:
     until = until or now_dt() + _dt.timedelta(hours=1)
-    st = read_json(state_path())
-    fresh = not st.get("paused")
-    st["paused"] = {"at": iso(now_dt()), "until": iso(until), "reason": reason}
-    write_json(state_path(), st)
+    fresh = not read_json(state_path()).get("paused")
+    update_json(state_path(), lambda st: st.__setitem__(
+        "paused", {"at": iso(now_dt()), "until": iso(until), "reason": reason, "kind": "limits"}))
     if fresh:
         try:
             import notify
@@ -288,11 +326,35 @@ def active_pause() -> dict | None:
         return None
     until = parse_ts(st.get("until"))
     if until and until <= now_dt():
-        full = read_json(state_path())
-        full.pop("paused", None)
-        write_json(state_path(), full)
+        update_json(state_path(), lambda full: full.pop("paused", None))
         return None
     return st
+
+
+def user_stop() -> dict | None:
+    """The human's pause (Telegram Pause / Stop today, /factory:autonomy pause), if in force."""
+    st = read_json(state_path()).get("stopped")
+    if not st:
+        return None
+    until = parse_ts(st.get("until"))
+    return None if until and until <= now_dt() else st
+
+
+def user_pause(reason: str, until: _dt.datetime | None = None) -> None:
+    """Record a pause the human asked for. No end time unless given: it lasts until they resume."""
+    update_json(state_path(), lambda full: full.__setitem__(
+        "stopped", {"at": iso(now_dt()), "until": iso(until) if until else None, "reason": reason}))
+
+
+def resume_all() -> list[str]:
+    """Lift every pause (the human's and a usage-limits one). Returns what was lifted.
+    Safe: if the limits really are reached, the next `limits check` pauses again from the live reading."""
+    lifted = []
+
+    def lift(full):
+        lifted.extend(n for k, n in (("stopped", "your pause"), ("paused", "the usage-limits pause")) if full.pop(k, None))
+    update_json(state_path(), lift)
+    return lifted
 
 
 def cmd_check(task: str | None, hours: str | None) -> None:
@@ -303,16 +365,14 @@ def cmd_check(task: str | None, hours: str | None) -> None:
         pass
     st = active_pause()
     if st:
-        print(f"LIMITS PAUSED: {st.get('reason')}; until {hhmm(parse_ts(st.get('until')))}. Start no new work.")
+        print(f"LIMITS PAUSED: usage limits ({st.get('reason')}); until {hhmm(parse_ts(st.get('until')))}. "
+              f"Start no new work; {LIFT}.")
         return
     r = reading()
     if r is None:
         print("LIMITS OFF: no usage readings yet (run `gate limits setup` once); not checked, go ahead.")
         return
-    if r["age_min"] > STALE_MIN:
-        print(f"LIMITS PAUSE: the last usage reading is {round(r['age_min'])} min old, so the factory can't see "
-              "how much is left. Start no new work; it refreshes when a Claude Code session shows its status line.")
-        return
+    stale = r["age_min"] > STALE_MIN
     eff = settings()
     limit5, reserve = eff["pause_at_5h_pct"], eff["weekly_reserve_pct"]
     h = task_hours(task, hours)
@@ -321,7 +381,8 @@ def cmd_check(task: str | None, hours: str | None) -> None:
     for k in WINDOWS:
         ppt, _n = pct_per_token(k)
         pred[k] = h * tph * ppt if (h and tph and ppt) else None
-    record_sample(r)
+    if not stale:  # an old reading is no new information: keep it out of the learning samples
+        record_sample(r)
     five, week = r.get("five_hour"), r.get("seven_day")
     now_bits = []
     if five:
@@ -333,20 +394,24 @@ def cmd_check(task: str | None, hours: str | None) -> None:
         why = f"weekly usage at {week['pct']:.0f}%" + (f" (+~{pred['seven_day']:.0f}% for this task)" if pred["seven_day"] else "") \
               + f"; the last {reserve}% of the week is kept for you"
         pause(why, until)
-        print(f"LIMITS PAUSE: {why}. No new work until {hhmm(until)}.")
+        print(f"LIMITS PAUSE: {why}. No new work until {hhmm(until)}; {LIFT}.")
         return
     if five and five["pct"] + (pred["five_hour"] or 0) >= limit5:
         until = five["resets_at"]
         why = f"5h at {five['pct']:.0f}%" + (f" (+~{pred['five_hour']:.0f}% for this task)" if pred["five_hour"] else "") \
               + f", limit {limit5}%"
         pause(why, until)
-        print(f"LIMITS PAUSE: {why}; resets {hhmm(until)}. Start no new work; finish what's running.")
+        print(f"LIMITS PAUSE: {why}; resets {hhmm(until)}. Start no new work; finish what's running; {LIFT}.")
         return
     extra = ""
     if h is not None:
         extra = (f" · this task ~{pred['five_hour']:.0f}% of 5h (est {h:g}h)" if pred["five_hour"] is not None
                  else f" · no cost history yet for a prediction (est {h:g}h)")
-    print(f"LIMITS OK: {' · '.join(now_bits) or 'no window data'}{extra}")
+    age = f" · last reading {round(r['age_min'])} min old (refreshes once this session talks to Claude)" if stale else ""
+    stop = user_stop()
+    note = (f" · note: you paused the factory ({stop.get('reason')}); this run was started by hand, so it goes "
+            "ahead, but the watcher starts none until /factory:autonomy resume") if stop else ""
+    print(f"LIMITS OK: {' · '.join(now_bits) or 'no window data'}{extra}{age}{note}")
 
 
 def cmd_show() -> None:
@@ -361,7 +426,15 @@ def cmd_show() -> None:
                 print(f"  {label}: {r[k]['pct']:.0f}% used, resets {hhmm(r[k]['resets_at'])}")
         print(f"  Reading is {round(r['age_min'])} min old" + (" (stale: new work pauses)" if r["age_min"] > STALE_MIN else ""))
     st = active_pause()
-    print(f"  Paused: {st.get('reason')} until {hhmm(parse_ts(st.get('until')))}" if st else "  Not paused")
+    stop = user_stop()
+    if st:
+        print(f"  Paused for usage limits: {st.get('reason')} until {hhmm(parse_ts(st.get('until')))} ({LIFT})")
+    if stop:
+        u = parse_ts(stop.get("until"))
+        print(f"  Paused by you: {stop.get('reason')}" + (f" until {hhmm(u)}" if u else " (until you resume)")
+              + " (/factory:autonomy resume)")
+    if not st and not stop:
+        print("  Not paused")
     tph = tokens_per_hour()
     print(f"  Learned: {round(tph):,} tokens per agent hour" if tph else "  Learned: no token history yet")
     for k, label in WINDOWS.items():
@@ -413,10 +486,8 @@ def cmd(args: list[str]) -> None:
             st = active_pause() or {}
             print(f"LIMITS PAUSED: {reason}; until {hhmm(parse_ts(st.get('until')))}.")
         elif sub == "resume":
-            full = read_json(state_path())
-            full.pop("paused", None)
-            write_json(state_path(), full)
-            print("LIMITS: pause cleared.")
+            update_json(state_path(), lambda full: full.pop("paused", None))
+            print("LIMITS: usage-limits pause cleared.")
         elif sub == "statusline":
             then = args[args.index("--then") + 1:] if "--then" in args else []
             sys.argv = ["statusline.py"] + (["--then", *then] if then else [])

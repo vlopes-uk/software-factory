@@ -24,13 +24,16 @@ Blocks (exit 2, reason on stderr):
   9. hotfix branches (hotfix/vX.Y.Z): changed only through reviewed PRs, so nothing is pushed to them
      directly. A PR into a hotfix branch (`gh pr create --base hotfix/...`) is allowed even when no
      build phase is open: it fixes production against the already-approved specs.
- 10. the human's controls over unattended work: lifting a usage-limits pause (`gate limits resume`),
+ 10. the human's controls over unattended work: lifting a pause (`gate limits resume`, `gate autonomy resume`;
+     an agent may record a pause the user asks for with `gate autonomy pause`),
      acting as a phone reply (`gate notify reply`), and the watcher/Telegram setup (`gate notify setup`,
      `gate watch install`). The watcher runs replies itself, outside Claude, so it never passes this hook.
-     Files under ~/.factory (limits, run state, notify.json) are written only by the gate.
- 11. merges: agents never run `gh pr merge` (only `gate merge` may, by its rules and the human's
-     `auto_merge` setting) and never set the `factory/merge-review` status directly (only
-     `gate merge-review record` and `gate rebase` do).
+     Files under ~/.factory (limits, run state, pauses, decisions, notify.json) are written only by the gate,
+     whether by the shell or by Write/Edit. Human-only gate commands (approve, decide ok|hold, the mode,
+     resume, setup) are refused however the gate is invoked (a path, a variable, `python -c "import gate"`).
+ 11. merges: agents never run `gh pr merge` or merge through `gh api` (only `gate merge` may, by its rules
+     and the mode) and never set the `factory/merge-review` status directly (only `gate merge-review record`,
+     during the merge reviewer's timer, and `gate rebase` do).
 Applies to the main session and to subagents alike.
 """
 import json
@@ -92,8 +95,22 @@ try:
 except Exception:
     gate, state = None, {}
 
+def factory_home_file(path: str) -> bool:
+    """A file under ~/.factory (or FACTORY_HOME): limits, run state, pauses, decisions, Telegram."""
+    import os
+    try:
+        home = Path(os.environ.get("FACTORY_HOME") or Path.home() / ".factory").resolve()
+        target = Path(os.path.expanduser(path)).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == home or home in target.parents
+
+
 if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+    if path and factory_home_file(path):
+        block("Blocked: the factory's limits, run state, pauses, decisions and Telegram files (~/.factory) are "
+              "written only by the gate.")
     if path.replace("\\", "/").endswith(".factory/state.json"):
         block("Blocked: .factory/state.json is managed by gate.py. "
               "Only the human can approve phases via /factory:approve.")
@@ -143,10 +160,26 @@ if tool == "Bash":
             r"(-X|--method)\s*['\"]?(POST|PUT|PATCH)|\s-[fF]\s|--(raw-)?field\b|--input\b", cmd):
         block("Blocked: approving a deployment is the human's job. Give them the run URL; they approve "
               "the `prod` environment in GitHub (Review deployments).")
+    # Human-only gate commands. Matched loosely: any command that mentions the gate (by any path, variable
+    # or `python -c "import gate"`) together with a human-only subcommand word is refused.
+    mentions_gate = re.search(r"(scripts[/\\]+gate\b|\bgate\.py\b|\bgate[\"']?\s|import\s+gate\b|from\s+gate\b)", cmd) is not None
+    if mentions_gate and re.search(r"\bdecide\s+(ok|hold)\b", cmd):
+        block("Blocked: an OK or Hold is the human's answer. Ask the user to tap it on the phone or run "
+              "/factory:ok or /factory:hold.")
+    if mentions_gate and re.search(r"\bautonomy\s+(set|preset|resume|manual|assisted|autonomous)\b", cmd):
+        block("Blocked: the mode, its settings and lifting a pause are the human's. Ask the user to run "
+              "/factory:autonomy themselves.")
+    if mentions_gate and re.search(r"\b(limits\s+resume|notify\s+(reply|setup)|watch\s+install|setup\s+\w+)\b", cmd):
+        block("Blocked: lifting a pause, answering as the user and the machine setup are the human's. "
+              "Ask the user to do it (/factory:setup, /factory:autonomy resume).")
+    if mentions_gate and re.search(r"\bapprove\b", cmd) and not re.search(
+            r"\bgit\s+commit\b|merge-review\s+record|\bnotify\s+(alert|event)\b", cmd):  # alerts may name the command
+        block("Blocked: phase approval is a human gate. "
+              "Ask the user to run /factory:approve ... themselves.")
     if re.search(r"\bgate(?:\.py)?[\"']?\s+approve\b", cmd):
         block("Blocked: phase approval is a human gate. "
               "Ask the user to run /factory:approve ... themselves.")
-    if re.search(r"\bgate(?:\.py)?[\"']?\s+explore\s+(reject|pre)\b", cmd):
+    if re.search(r"\bgate(?:\.py)?[\"']?\s+explore\s+(reject|pre|EXP-\d+\s+reject)\b", cmd, re.I):
         block("Blocked: rejecting an exploration is the human's decision. Ask the user to run "
               "/factory:explore reject EXP-NNN <why> themselves.")
     # Spike branches hold PoC code for an exploration: reference only, never reviewed or merged.
@@ -167,14 +200,18 @@ if tool == "Bash":
     if re.search(r"\bgate(?:\.py)?[\"']?\s+(limits\s+resume|notify\s+(reply|setup)|watch\s+install)\b", cmd):
         block("Blocked: lifting a pause, answering as the user and the watcher/Telegram setup are the human's. "
               "Ask the user to do it (a pause lifts by itself at the reset).")
-    if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch)[^\s]*\.json", cmd) and re.search(
+    if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch|decisions)[^\s]*\.json", cmd) and re.search(
             r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\brm\b|\bpython3?\b|\bperl\b|\bjq\b", cmd):
         block("Blocked: the factory's limits, run state and Telegram files are written only by the gate.")
-    if re.search(r"\bgh\s+pr\s+merge\b", cmd):
-        block("Blocked: agents don't merge. `gate merge <repo> <pr>` merges by its rules when the human's "
-              "auto_merge setting allows it; otherwise the merge is the user's.")
+    if re.search(r"\bgh\s+pr\s+merge\b", cmd) or (re.search(r"\bgh\s+api\b", cmd) and (
+            re.search(r"pulls/\d+/merge\b", cmd) or re.search(r"(?i)mergePullRequest|enablePullRequestAutoMerge", cmd))):
+        block("Blocked: agents don't merge. `gate merge <repo> <pr>` merges by its rules in autonomous mode, or "
+              "asks the user for their OK; otherwise the merge is the user's.")
     if re.search(r"\bgh\s+api\b", cmd) and re.search(r"statuses", cmd) and "merge-review" in cmd:
         block("Blocked: the factory/merge-review status is set only by `gate merge-review record`.")
+    if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+resume\b", cmd):
+        block("Blocked: lifting a pause is the human's. Ask the user to run /factory:autonomy resume "
+              "(or tap Continue on Telegram).")
     if re.search(r"\bgate(?:\.py)?[\"']?\s+autonomy\s+(set|preset)\b", cmd):
         block("Blocked: build autonomy is the human's decision. Ask the user to run "
               "/factory:autonomy themselves.")

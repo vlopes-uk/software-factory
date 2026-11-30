@@ -22,9 +22,9 @@ The Architect's `openapi.yaml` is the binding contract between the two code repo
 | planning | `/factory:plan` | Architect | `PLAN.md` + `be` issues in api, `fe` issues in web |
 | test-plan | `/factory:qa plan` | QA | `TEST-PLAN.md` (AC → xUnit / Vitest / Playwright) |
 | build | `/factory:build next` / `story S-03` / `api#12` | .NET / React dev subagents | Branch + PR in that repo |
-| review | `/factory:qa review api#31` | QA reviewer subagent | Review + `qa:*` label |
+| review | `/factory:qa pr api#31` (or automatic) | QA reviewer subagent | Review + `qa:*` label |
 
-Gate commands (human only): `/factory:approve <phase>` / `CR-NNN <phase>` / `merge CR-NNN`, `/factory:autonomy`, `/factory:status`, `/factory:init`. New features: `/factory:change`. Ideas you're not sure are possible: `/factory:explore`. Bugs: `/factory:bug`.
+**Yours (human only):** `/factory:approve <phase>` / `CR-NNN <phase>` / `merge CR-NNN` / `EXP-NNN <approach|poc>`, `/factory:ok` and `/factory:hold` (answer the factory's questions), `/factory:autonomy` (the mode, pause, resume), `/factory:status`, `/factory:init` (the product) and `/factory:setup` (this machine). New features: `/factory:change`. Ideas you're not sure are possible: `/factory:explore`. Bugs: `/factory:bug`. Urgent prod fixes: `/factory:hotfix`.
 
 ## Install
 
@@ -58,8 +58,8 @@ cd ~/code/myapp-product && claude
 /factory:qa plan
 /factory:approve test-plan
 /factory:build api#1              # T-00-api walking skeleton; in parallel: /factory:build web#1
-/factory:qa review api#2
-# you review and merge the PR
+# assisted (the default): dev → CI → QA → fix, then it asks your OK to merge (phone or /factory:ok)
+# manual: /factory:qa pr api#2, then you merge on GitHub
 ```
 
 ## Choosing what gets built
@@ -70,7 +70,7 @@ cd ~/code/myapp-product && claude
 /factory:build api#12        # one specific task (add "fix" to address QA feedback on its PR)
 ```
 
-`gate.py tasks` reads the task issues, their `Depends on` links, open PRs and story priorities from GitHub, and the build gates from `.factory/`. It classifies every task as READY, WAITING (dependency open), IN-REVIEW (PR open), BLOCKED (developer asked a question), GATED (build phase closed for its scope) or DONE. `next` and `story` show you the selection and start only after your "go". `/factory:status` includes the same task overview.
+`gate.py tasks` reads the task issues, their `Depends on` links, open PRs and story priorities from GitHub, and the build gates from `.factory/`. It classifies every task as READY, WAITING (dependency open), IN-REVIEW (PR open), BLOCKED (developer asked a question), GATED (build phase closed for its scope) or DONE. Typed in a session, `next` and `story` show you the selection and start after your "go" (manual and assisted); autonomous starts straight away. In assisted mode the watcher also offers ready tasks on your phone (OK / Hold). `/factory:status` includes the same task overview.
 
 ## Token efficiency
 
@@ -80,9 +80,10 @@ cd ~/code/myapp-product && claude
 | **Spec pack** | `bash <plugin>/scripts/gate spec api#12` prints only what that task references: its story ACs, the contract operations plus the schemas they use, the `§N` architecture sections, ADRs, `SCR-NN` screens and `TC-NNN` test rows. The open CR's docs come first. Developers and QA read the pack, and open full docs only for items listed under MISSING. |
 | **QA depth** | Before QA, `gate tasks triage <repo> <pr>` decides from the PR's files and size, with no tokens: **LIGHT** for docs/tests/styles-only PRs or small changes (≤ 60 lines, ≤ 4 files) that touch nothing sensitive (contract, migrations, auth, `Program.cs`, CI, infra, dependencies, config, mocks); **FULL** otherwise, and always for bugs, hotfixes and back-merges. A light review may answer `ESCALATE: full review`, and then runs again in full. |
 | **Lean orchestration** | The orchestrator never reads code, diffs or logs itself, agents return at most 12 lines (the detail goes in the PR and the review), and skills load the short forms of the gate's output (`autonomy show --brief`, `config --brief`). |
-| **Usage limits** | The factory reads your real Claude usage (5-hour and weekly windows) and never assumes a plan. One-off setup: `bash <plugin>/scripts/gate limits setup` installs a small status line script (it keeps your existing status line) and prints the line to add to `~/.claude/settings.json`. `/factory:build` runs `gate limits check` before each task and fix round: it pauses at `pause_at_5h_pct` (default 90%) of the 5-hour window, keeps `weekly_reserve_pct` (default 10%) of the week for you, and predicts each task's share from its estimate, the tokens past tasks used per agent hour, and the % per token learned from readings (re-learned if your plan changes). A stale reading pauses rather than guesses; running work finishes; a usage-limit error pauses until the reset. Both settings are autonomy keys (`/factory:autonomy set pause_at_5h_pct 90`), so only you change them. `/factory:status` shows the usage and the pause. |
-| **Auto-merge** | Set by you with `/factory:autonomy set auto_merge off|shadow|low|normal` (`shadow` in the assisted and autopilot presets). After QA and CI pass, an independent **merge reviewer** (fresh context; it reads only the diff, the task's acceptance criteria, the story and the contract, never the developer's or QA's reasoning; Opus for diffs over 300 lines) says APPROVE or HOLD for the exact head commit and records it with `gate merge-review record`, which also sets the `factory/merge-review` commit status. Then `gate merge` decides by rule, not the AI: CI green and QA passed on that commit, approved, not conflicting, no `hold`, ≤ 400 changed lines, no sensitive path (CI/infra, auth and security, migrations, factory files, the contract, dependencies, app config, repo plumbing; extend with `merge.sensitive`), no deleted or skipped tests, main green. It merges with `--squash --match-head-commit` and comments why; `shadow` only says would merge / would hold (`gate merge shadow-report` compares that with what you did); `low` merges only docs/tests or front-end PRs up to 150 lines. Conflicts: `gate rebase` resolves the contract (main's) and `CODEMAP.md` (both sides) by rule and carries approvals over when nothing else changed; real code conflicts go to the developer in rebase mode. Agents can't run `gh pr merge` or set the review status (the hook). Optional backstop: `gate merge protect <repo>` prints the branch-protection command that makes GitHub require the status. |
-| **Watcher and phone** | An always-on script (`gate watch`, no tokens) keeps the factory in control between runs: every 2 minutes it checks main's CI in the api and web repos, merged PRs, blocked tasks and the run lock, and when nothing is running, the preset lets it (`watcher`: `start` in the autonomous preset; `suggest` asks Go/Skip first), the factory isn't paused and the usage limits allow it, it starts a fresh interactive Claude Code session with `/factory:build next` (or asks Go/Skip first when `confirm_dispatch` is on). It talks to you through a Telegram **bot chat** (alerts with sound and one-tap replies: Merge/Hold, Rerun, Go/Skip, Stop today, Continue/Pause, and typed answers to a blocked developer's question) and a silent **progress channel** that logs every step (`channel_detail`: `steps` or `milestones`). Replies are obeyed only from your chat; Merge from the phone refuses PRs that touch sensitive files or delete tests, have `hold`, or land on a broken main. One `/factory:build` run per product at a time (`gate run begin|end`). Setup: see *Phone and watcher* below. |
+| **Usage limits** | The factory reads your real Claude usage (5-hour and weekly windows) and never assumes a plan. One-off setup: `/factory:setup limits` installs a small status line script (it keeps your existing status line) and prints the line to add to `~/.claude/settings.json`. `/factory:build` runs `gate limits check` before each task and fix round: it pauses at `pause_at_5h_pct` (default 90%) of the 5-hour window, keeps `weekly_reserve_pct` (default 10%) of the week for you, and predicts each task's share from its estimate, the tokens past tasks used per agent hour, and the % per token learned from readings (re-learned if your plan changes). Only a Claude Code session refreshes the reading, so an **old reading never blocks work by itself**: its last known values decide (a window whose reset has passed counts as 0%). Running work finishes; a real usage-limit error pauses until the reset. A pause *you* ask for is separate (`/factory:autonomy pause`, no end time); `/factory:autonomy resume` or Continue on the phone lifts either. Both thresholds are settings only you change (`/factory:autonomy set pause_at_5h_pct 90`). `/factory:status` shows the usage and any pause. |
+| **Merging** | The mode decides who gives the OK (see *Modes* below). Every merge passes the same rules, checked by script, never by the AI: open, not a draft, base main; CI green and QA passed on the head commit; not conflicting; no `hold`; ≤ 400 changed lines; no sensitive path (CI/infra, auth and security, migrations, factory files, the contract, dependencies, app config, repo plumbing; extend with `merge.sensitive`); no deleted or skipped tests; main green. **Assisted:** the factory asks your OK (phone OK/Hold or `/factory:ok`), bound to that exact commit: if the PR changes, it asks again. **Autonomous:** an independent **merge reviewer** (fresh context; it reads only the diff, the task's acceptance criteria, the story and the contract, never the developer's or QA's reasoning; Opus for diffs over 300 lines) must also say APPROVE for that commit, recorded with `gate merge-review record` (only while its timer runs), which sets the `factory/merge-review` commit status. Merges are `--squash --match-head-commit` with a PR comment saying why; if GitHub only queues the merge, it says so. Sensitive paths always come to you, on GitHub. Conflicts: `gate rebase` resolves the contract (main's) and `CODEMAP.md` (both sides) by rule and carries approvals over when nothing else changed; real code conflicts go to the developer in rebase mode. Agents can't merge (`gh pr merge`, or the merge API) or set the review status (the hook). Optional backstop: `gate merge protect <repo>` prints the branch-protection command that makes GitHub require the status. |
+| **Watcher and phone** | An always-on script (`gate watch`, no tokens) keeps the factory in control between runs: every 2 minutes it checks main's CI in the api and web repos, merged PRs, blocked tasks and the run lock. When nothing is running, the factory isn't paused and the usage limits allow it, it follows the mode: **assisted** asks your OK for the next ready task, **autonomous** starts a fresh Claude Code session with `/factory:build next`, **manual** only watches. A launch that never becomes a run is counted: an alert after 2, and it stops after 3. It talks to you through a Telegram **bot chat** (alerts with sound and one-tap replies: OK/Hold, Rerun, Stop today, Continue/Pause, and typed answers to a blocked developer's question) and a silent **progress channel** that logs every step (`channel_detail`: `steps` or `milestones`). Replies are obeyed only from your chat. One `/factory:build` run per product at a time (`gate run begin|end`), taken only after the go-ahead. Setup: `/factory:setup` (see *Phone and watcher* below). |
+| **Agents load only what they need** | Each role skill makes one injection, `gate context <role>`: the gate check, the short config and only the shared instructions that apply to that run (review mode, change-request mode), written once in `templates/instructions/`. Subagent prompts come from `gate prompt dev|qa|merge-review <ref>`, which works out the agent, clone, binding contract, hotfix base, CR, CI line and QA depth in code. The developer agents keep only the normal workflow; the rare modes (bug, hotfix, backport, rebase, spike) are in `agents/modes/` and are read only when the prompt names them. The test commands live once, in the stack profile's *Verify* section. |
 | **Tokens per task** | `/factory:build` records each subagent's total tokens with its stage (`gate time stop … --tokens 45.2k`). `/factory:status` shows tokens per task, per agent hour and by stage (dev / QA / fix); the dashboard's Tasks table has a Tokens column. These numbers will drive the usage-limits check. |
 | **Incremental QA** | Every QA review records `Reviewed commit: <sha>`. A re-check after a fix reviews only the diff since then plus the rows that were ❌/⚠️, carrying ✅ rows over. |
 | **Quiet output** | Agents run `dotnet` and `npm` in quiet mode, read failures only, and run focused tests while working. `gh` calls use `--json` with only the fields needed. |
@@ -146,23 +147,30 @@ Until the back-merge lands, the task shows as `BACKPORT` in `/factory:status`, a
 
 **Existing repos:** add `'hotfix/**'` to `push.branches` in each `ci.yml`, and in the web repo, limit the `deploy` job to PRs and `main` (see `templates/ci/`), so a push to a hotfix branch never lands on dev. Then add a ruleset on `hotfix/**` with the same rules as `main`.
 
-## Build autonomy: how much happens without you
+## Modes: who gives the go-ahead
 
-Planning approvals, merging PRs and production deploys **always** need you. Autonomy only shapes the build phase, and only you can change it (the hook blocks agents):
+![The three modes](docs/modes.svg)
+
+The mode **is** the go-ahead. The factory runs the same loop in assisted and autonomous mode; the only difference is who says OK. Phase approvals, production deploys, merges of sensitive paths and lifting a pause are **always** yours, in every mode. Only you change the mode (the hook blocks agents):
 
 ```text
-/factory:autonomy                      # show the current setting
-/factory:autonomy preset assisted      # manual | assisted (default) | autopilot
-/factory:autonomy set max_fix_rounds 2 # fine-tune one setting
+/factory:autonomy                      # show the current mode
+/factory:autonomy assisted             # manual | assisted (default) | autonomous
+/factory:autonomy set max_fix_rounds 2 # fine-tune one setting (switching mode clears them)
+/factory:autonomy pause [reason]       # no new runs until resume; /factory:autonomy resume
 ```
 
-| Preset | QA after each PR | Auto-fix rounds | Asks before starting | Continues to next ready task |
-| --- | --- | --- | --- | --- |
-| manual | no (run `/factory:qa review` yourself) | 0 | yes | no |
-| **assisted** (default) | yes | 1 | yes | no |
-| autopilot | yes | 2 | no | yes (max 5 per run, 3 in parallel) |
+| | manual | **assisted** (default) | autonomous |
+| --- | --- | --- | --- |
+| Start a ready task | you run `/factory:build …` | asks your OK | starts it |
+| QA and fix rounds | you run `/factory:qa pr …` | automatic, 1 round | automatic, 2 rounds |
+| Merge a ready PR | you, on GitHub | asks your OK | merges it if the merge review and the rules pass; otherwise asks you |
+| The next task | you | asks your OK | starts it (max 5 per run, 3 in parallel) |
+| The watcher | watches and alerts | offers ready tasks | starts runs |
 
-With auto QA on, each task runs as a chain: **developer → QA → (fix → QA) × rounds → stop**. Every run ends with a table showing ✅ ready to merge, ⚠️ needs you, or ⛔ blocked. Stored as `"autonomy"` in `.factory/config.json`. Add `no-qa` to a build command to skip QA for that run.
+**Answering:** every question comes to your phone with ✅ OK and ✋ Hold, and the same question can be answered in VS Code: `/factory:ok [ref]` and `/factory:hold [ref] [why]`. The first answer wins. A run never waits for you: it records the question and ends, and your OK starts the next step (the watcher opens a run). An OK to merge is bound to the commit you were asked about. `/factory:status` lists what is waiting for you.
+
+**Fine-tuning:** `max_fix_rounds`, `max_parallel`, `max_tasks_per_run`, `auto_qa`, `pause_at_5h_pct`, `weekly_reserve_pct`, `watcher` (off: no offers or starts, alerts only) and `merge` (autonomous only; off: autonomous, but every merge asks you). Stored as `"autonomy"` in `.factory/config.json`; a config that still names an older preset is read as the nearest mode, with a warning. Add `no-qa` to a build command to skip QA for that run.
 
 ## Stories and epics close themselves
 
@@ -212,17 +220,13 @@ Commands: `gate time report [all|main|CR-NNN]`, `gate time tokens <task> <stage>
 
 ### Phone and watcher
 
-One-off setup, about 10 minutes, in a terminal (not through Claude: the hook keeps these for you):
+One-off setup per machine, about 10 minutes, with `/factory:setup` (human-only: the hook keeps it from agents). `/factory:setup` alone shows what's set up.
 
-1. Install Telegram, open @BotFather, `/newbot`, and copy the token.
-2. Open your new bot and send it `/start` (setup finds your chat from it).
-3. Create a private channel (the progress log), add the bot as an admin, and post anything in it.
-4. `bash <plugin>/scripts/gate notify setup <token>`: finds your chat and the channel, saves `~/.factory/notify.json`. Then `gate notify test`.
-5. In each product repo: `bash <plugin>/scripts/gate watch add`.
-6. `bash <plugin>/scripts/gate watch install`: writes `~/.factory/factory-gate.py` (always runs the newest installed plugin) and prints three lines that put a small launcher in your Windows Startup folder (no admin needed) and start it. The watcher runs in a minimised window called `factory-watch`.
+1. **Usage limits:** `/factory:setup limits`, then add the printed `statusLine` block to `~/.claude/settings.json`.
+2. **Phone:** in Telegram, open @BotFather, `/newbot`, copy the token; open your new bot and send it `/start`; create a private channel (the progress log), add the bot as an admin and post anything in it. Then `/factory:setup phone <token>` and `/factory:setup phone test`.
+3. **Watcher:** in each product repo, `/factory:setup watcher`: it registers the product and prints the lines that put a small launcher in your Windows Startup folder (no admin needed). The watcher runs in a minimised window called `factory-watch`; each run it starts opens its own console, which closes when the run ends.
 
-For unattended runs: set `"remoteControlAtStartup": true` in `~/.claude/settings.json` so each run also shows in the Claude app, and make sure the factory's commands are in your permission allowlist, or a run will stop at a prompt (you'll get it on your phone). What the watcher does with ready tasks follows the autonomy preset: `manual`, `assisted` and `autopilot` only watch and alert (you start runs); `/factory:autonomy preset suggest` offers each ready task on Telegram (Go/Skip); `/factory:autonomy preset autonomous` starts runs by itself. Both of those also start the watcher if it isn't running. Fine-tune with `set watcher off|suggest|start`. `~/.factory/notify.json` takes `summary_hour` (default 8, the morning summary) and `launch` (a command template with `{dir}` and `{prompt}`; the Windows default opens a new console running `claude "<prompt>"`).
-
+For unattended runs: set `"remoteControlAtStartup": true` in `~/.claude/settings.json` so each run also shows in the Claude app, and put the factory's commands in your permission allowlist, or a run will stop at a prompt (you'll get it on your phone). `~/.factory/notify.json` takes `summary_hour` (default 8, the morning summary, which also lists what is waiting for your OK) and `launch` (a command template with `{dir}` and `{prompt}`).
 
 ## DevOps (GitHub + Azure), kept lean
 
@@ -270,7 +274,7 @@ If any check fails, the release stops before the next repo. The agent proposes a
 When you re-approve a document (for example the PRD after `/factory:po revise ...`), everything downstream becomes **stale**. Don't just re-approve; run the owning role's review mode:
 
 ```text
-/factory:architect review          # also: /factory:design review, /factory:plan review, /factory:qa review-plan
+/factory:architect review          # also: /factory:design review, /factory:plan review, /factory:qa review
 /factory:architect CR-001 review   # same for change requests; /factory:po CR-001 review if main moved under a CR
 ```
 
@@ -292,8 +296,8 @@ Use an exploration when you have an idea but don't know whether the app can do i
                                                  # build it in spike mode; POC-REPORT.md + a demo script
 /factory:explore EXP-001 poc <feedback>          # optional iterations
 /factory:approve EXP-001 poc                     # after you ran the demo locally
-/factory:explore promote EXP-001                 # creates CR-NNN, pre-filled from the exploration
-/factory:explore reject EXP-001 <why>            # or: keep the findings on file and stop
+/factory:explore EXP-001 promote                 # creates CR-NNN, pre-filled from the exploration
+/factory:explore EXP-001 reject <why>            # or: keep the findings on file and stop
 ```
 
 | Step | Output (in `docs/factory/explorations/EXP-NNN-<slug>/`) | Gate |
@@ -346,6 +350,9 @@ Use an exploration when you have an idea but don't know whether the app can do i
   - writes into closed or unregistered explorations, and PoC docs before the approach is approved
   - PRs, merges, cherry-picks or pushes to `main` from `spike/EXP-*` branches
   - direct writes to `.factory/timelog.jsonl` (time records go only through `gate time`)
+  - merges by agents (`gh pr merge`, or the merge API), and the merge-review status outside `gate merge-review record`
+  - your answers and controls: `gate decide ok|hold`, the mode and its settings, `resume`, `/factory:setup`, however the gate is invoked
+  - writes to `~/.factory` (limits, run state, pauses, decisions, Telegram), by the shell or by Write/Edit
 - If you edit an approved doc, that phase becomes `changed`. Re-approving it marks every downstream phase `stale`. Both states block the phases that depend on them.
 - `/factory:approve` works only for you, because its `!` injection runs outside the tool pipeline and the skill has `disable-model-invocation: true`.
 - For team use, add GitHub branch protection plus a CODEOWNERS entry on `docs/factory/` and `.factory/`, so approvals are also reviewed in PRs.
@@ -353,7 +360,9 @@ Use an exploration when you have an idea but don't know whether the app can do i
 ## Test
 
 ```bash
-python3 plugins/factory/tests/test_gate.py
-python3 plugins/factory/tests/test_timelog.py
+python3 plugins/factory/tests/run_all.py              # every test, one line each
+python3 plugins/factory/tests/run_all.py merge watch  # some files
+python3 plugins/factory/tests/run_all.py gate:1/2     # half of test_gate.py (it's the slow one)
 claude plugin validate ./plugins/factory
 ```
+

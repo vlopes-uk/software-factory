@@ -26,12 +26,12 @@ A **change request (CR)** is a new feature, or a change to an existing one, that
 
 0. If the user doesn't yet know whether the feature is possible, or how to do it (new technology, an unknown integration, a big architectural question), suggest `/factory:explore new <idea>` first: discussion, then a working proof of concept, then promotion into a pre-filled CR. If they want to go ahead anyway, continue.
 1. Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" change new <title words>` and show the output.
-2. If GitHub is configured, create the label in all three repos: `gh label create "cr:CR-NNN" --repo <repo> --color 7057ff --description "<title>" --force`.
+2. Create the CR label in all three repos: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" labels ensure cr:CR-NNN <title words>`.
 3. Tell the user the next step: `/factory:po CR-NNN`. The PO interviews them about the feature.
 4. Explain the flow in 4 lines:
    - each role takes the CR id as its first argument (`/factory:architect CR-NNN`)
    - approvals look like `/factory:approve CR-NNN <phase>`
-   - the CR's tasks build like any others
+   - the CR's tasks build like any others (`/factory:build`, in your mode)
    - `/factory:change merge CR-NNN` folds the docs into main at the end
 
 ## `list`

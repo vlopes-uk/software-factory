@@ -23,7 +23,7 @@ def product_repo(gh=None, notify_cfg=True, extra_fx=None):
     cfg = json.loads(cfgp.read_text())
     for k in ("product", "api", "web"):
         cfg["repos"][k]["github"] = f"me/bk-{k}"
-    cfg["autonomy"] = {"preset": "suggest"}
+    cfg["autonomy"] = {"preset": "assisted"}
     cfgp.write_text(json.dumps(cfg))
     fhome = Path(tmp) / "fhome"
     fhome.mkdir()
@@ -65,15 +65,23 @@ def load(env):
 
 def test_alerts_buttons_and_off():
     tmp, env, fhome = product_repo()
-    out = gate(tmp, env, "notify", "alert", "ready", "--task", "api#12", "--pr", f"{R}#31", "QA", "passed,", "CI", "green")
-    assert out.startswith("NOTIFY: ready alert sent"), out
+    out = gate(tmp, env, "notify", "alert", "ready", "--pr", f"{R}#31", "merge", "me")
+    assert out.startswith("NOTIFY REFUSED"), out                                  # buttons that act: the gate's only
+    assert gate(tmp, env, "notify", "alert", "decide", "x").startswith("NOTIFY REFUSED")
+    out = gate(tmp, env, "notify", "alert", "needs-you", "--task", "api#12", "--pr", f"{R}#31", "QA", "failed,", "CI", "green")
+    assert out.startswith("NOTIFY: needs-you alert sent"), out
     msg = calls(tmp, "sendMessage")[-1]["params"]
-    assert msg["chat_id"] == 42 and "api#12: QA passed, CI green" in msg["text"] and "disable_notification" not in msg
+    assert msg["chat_id"] == 42 and "api#12: QA failed, CI green" in msg["text"] and "disable_notification" not in msg
     labels = [b["text"] for b in msg["reply_markup"]["inline_keyboard"][0]]
-    assert labels == ["Merge", "Hold", "Open"], labels
-    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"merge|{R}#31"
+    assert labels == ["Hold", "Open"], labels
+    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"hold|{R}#31"
     mids = json.loads((fhome / "messages.json").read_text())
-    assert list(mids.values())[0]["kind"] == "ready" and list(mids.values())[0]["dir"] == tmp
+    assert list(mids.values())[0]["kind"] == "needs-you" and list(mids.values())[0]["dir"] == tmp
+    long_repo = "a-very-long-owner-name/a-very-long-repository-name-for-buttons"
+    gate(tmp, env, "notify", "alert", "ci-load", "--repo", long_repo, "--run", "123456789012", "load")
+    data = calls(tmp, "sendMessage")[-1]["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    g, limits, notify, watch = load(env)
+    assert data.startswith("#") and notify.resolve_button(data) == f"rerun|{long_repo}|123456789012"  # not cut at 64
     tmp2, env2, _ = product_repo(notify_cfg=False)
     assert gate(tmp2, env2, "notify", "alert", "needs-you", "x").startswith("NOTIFY OFF")
     assert not calls(tmp2)
@@ -157,18 +165,29 @@ def test_maybe_start_and_go_skip():
     outputs = {("limits", "check"): "LIMITS OK: 5h 40%", ("tasks", "plan", "next"): "NEXT: api#12 T-02 (story S-01, must)\n  list\nRunners-up (also ready):\n  READY web#3 T-05"}
     watch.gate_out = lambda *a: outputs[a]
     ws = {}
-    assert watch.maybe_start(ws) == "ASKED: api#12"                              # suggest preset: Go/Skip first
-    assert watch.maybe_start(ws) is None                                          # asked once a day
-    watch.handle_reply({"data": "skip|api#12", "message_id": 1})
+    assert watch.maybe_start(ws).startswith("DECIDE ASKED: q1 start api#12")     # assisted: asks your OK first
+    btns = calls(tmp, "sendMessage")[-1]["params"]["reply_markup"]["inline_keyboard"][0]
+    assert [b["text"] for b in btns][:2] == ["✅ OK", "✋ Hold"] and btns[0]["callback_data"] == "d|q1|ok"
+    assert watch.maybe_start(ws) is None                                          # one question at a time
+    watch.handle_reply({"data": "d|q1|hold", "message_id": 1})                    # Hold: not offered again today
     ws = limits.read_json(watch.wstate_path())
-    assert watch.maybe_start(ws) == "ASKED: web#3"
-    watch.handle_reply({"data": "go|web#3", "message_id": 2})
+    assert watch.maybe_start(ws).startswith("DECIDE ASKED: q2 start web#3")
+    watch.handle_reply({"data": "d|q2|ok", "message_id": 2})
     assert ghcalls(tmp)[-1] == f"LAUNCH LAUNCH {tmp} /factory:build web#3"
+    watch.handle_reply({"data": "d|q2|ok", "message_id": 2})                      # a second tap does nothing
+    assert "already answered" in calls(tmp, "sendMessage")[-1]["params"]["text"]
     assert watch.maybe_start({}) is None                                          # launched minutes ago
-    notify.update_state(launched=None)
+    # a launch that never became a run counts as failed: alert after 2, stop after 3
+    for n in (1, 2, 3):
+        notify.update_state(launched="2000-01-01T00:00:00Z")
+        ok, why = watch.can_start()
+    assert not ok and why == "launches keep failing" and notify.run_state()["stopped"]
+    assert "3 launches in a row" in calls(tmp, "sendMessage")[-1]["params"]["text"]
+    limits.resume_all()
+    notify.update_state(launched=None, launch_failures=None)
     cfgp = Path(tmp) / ".factory/config.json"
     cfg = json.loads(cfgp.read_text())
-    cfg["autonomy"] = {"preset": "autopilot"}                                   # autopilot: the watcher only watches
+    cfg["autonomy"] = {"preset": "autopilot"}                 # an old config: read as autonomous, watcher off
     cfgp.write_text(json.dumps(cfg))
     assert watch.maybe_start({}) is None
     cfg["autonomy"] = {"preset": "autonomous"}
@@ -182,6 +201,9 @@ def test_maybe_start_and_go_skip():
     assert watch.maybe_start({}) is None and "paused" in watch.can_start()[1]
     watch.handle_reply({"data": "continue", "message_id": 4})
     assert watch.can_start()[0]
+    limits.pause("usage limit reached", None)                                    # Continue lifts a limits pause too
+    watch.handle_reply({"data": "continue", "message_id": 4})
+    assert "paused" not in notify.run_state()
     watch.handle_reply({"data": "stoptoday", "message_id": 5})
     assert "until" in watch.can_start()[1]
 
@@ -209,13 +231,9 @@ def test_replies_answer_hold_rerun_merge_and_auth():
     watch.handle_reply({"data": f"hold|{R}#31", "message_id": 9})
     watch.handle_reply({"data": f"rerun|{R}|777", "message_id": 9})
     assert ghcalls(tmp)[-2:] == [f"pr edit 31 --repo {R} --add-label hold", f"run rerun 777 --repo {R} --failed"]
-    assert watch.merge_from_phone(f"{R}#32").startswith("Not merged: me/bk-api#32 touches sensitive files")
-    assert watch.merge_from_phone(f"{R}#33").startswith("Not merged: me/bk-api#33 has the `hold` label")
-    notify.update_state(main_broken={R: 1})
-    assert watch.merge_from_phone(f"{R}#31").startswith("Not merged: main is broken")
-    notify.update_state(main_broken=None)
-    assert watch.merge_from_phone(f"{R}#31") == f"Merged {R}#31 (squash)."
-    assert ghcalls(tmp)[-1] == f"pr merge 31 --repo {R} --squash --delete-branch"
+    import merge                                    # an old Merge button: exactly the rules of an OK (test_merge)
+    merge.merge_with_ok = lambda repo, pr, sha, by: f"checked {repo}#{pr} {sha} {by}"
+    assert watch.merge_from_phone(f"{R}#31") == f"checked {R}#31 None phone"
     # the loop: only your chat id is obeyed; a button is answered and its keyboard removed
     (Path(tmp) / "tg.jsonl.updates").write_text(json.dumps([
         {"update_id": 5, "callback_query": {"id": "a", "from": {"id": 999}, "data": f"hold|{R}#31", "message": {"message_id": int(k)}}},
@@ -233,7 +251,7 @@ def test_limits_pause_alerts_once_and_setup_install():
     gate(tmp, env, "limits", "pause", "usage", "limit", "reached")
     gate(tmp, env, "limits", "pause", "again")
     paused = [c for c in calls(tmp, "sendMessage") if "Paused:" in c["params"]["text"]]
-    assert len(paused) == 1 and paused[0]["params"]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Stop today"
+    assert len(paused) == 1 and paused[0]["params"]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Continue"
     out = gate(tmp, env, "watch", "install")
     assert (fhome / "factory-gate.py").exists() and "Startup" in out and "factory-watch.cmd" in out
     assert gate(tmp, env, "watch", "add").startswith("WATCH: bk-product registered")
@@ -296,14 +314,15 @@ def test_setup_token_wins_over_saved_one():
         os.environ["FACTORY_TG_FIXTURE"] = env["FACTORY_TG_FIXTURE"]
 
 
-def test_presets_switch_the_watcher_and_start_it():
+def test_modes_switch_the_watcher_and_start_it():
     tmp, env, fhome = product_repo()
     g, limits, notify, watch = load(env)
-    for preset in ("manual", "assisted", "autopilot"):
-        out = gate(tmp, env, "autonomy", "preset", preset)
-        assert "WATCHER" not in out and not watch.can_start()[0], (preset, out)    # the three old presets: watch only
-    out = gate(tmp, env, "autonomy", "preset", "autonomy-suggest")
-    assert "preset 'suggest'" in out and "suggests ready tasks on Telegram" in out and "WATCHER: started" in out, out
+    out = gate(tmp, env, "autonomy", "manual")
+    assert "WATCHER" not in out and not watch.can_start()[0], out                  # manual: the watcher only watches
+    for old in ("autopilot", "suggest"):
+        assert "no longer exists" in gate(tmp, env, "autonomy", "preset", old)
+    out = gate(tmp, env, "autonomy", "assisted")
+    assert "mode 'assisted'" in out and "offers ready tasks for your OK" in out and "WATCHER: started" in out, out
     assert ghcalls(tmp)[-1] == "WATCHER START"
     assert json.loads((fhome / "watch.json").read_text())["products"] == [str(Path(tmp).resolve())]
     assert (fhome / "factory-gate.py").exists()
@@ -311,7 +330,13 @@ def test_presets_switch_the_watcher_and_start_it():
     out = gate(tmp, env, "autonomy", "preset", "autonomous")
     assert "the watcher starts runs by itself" in out and "WATCHER: started" in out, out
     eff = gate(tmp, env, "autonomy", "show", "--brief")
-    assert 'watcher="start"' in eff and "confirm_dispatch=false auto_continue=true" in eff, eff
+    assert "merge=true" in eff and 'watch_action="start"' in eff and "confirm_dispatch=false auto_continue=true" in eff, eff
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "suggest", "auto_merge": "shadow", "confirm_dispatch": False}
+    cfgp.write_text(json.dumps(cfg))
+    eff = gate(tmp, env, "autonomy", "show", "--brief")                           # an old config still works
+    assert "preset 'suggest' no longer exists; read as 'assisted'" in eff and "'confirm_dispatch' no longer exists" in eff, eff
     (fhome / "watch.pid").write_text(str(os.getpid()))                          # "running": a live pid
     import watch as w2
     w2.running_pid = lambda: 4242

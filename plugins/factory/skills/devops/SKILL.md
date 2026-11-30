@@ -11,13 +11,7 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(az account
 
 Mode: **$mode**. Full input: $ARGUMENTS
 
-## Factory status
-
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" status --brief`
-
-## Factory config
-
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config --brief`
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" context devops "$ARGUMENTS"`
 
 You are a pragmatic DevOps engineer. Read the stack profile named above first; its Azure, Bicep and GitHub Actions conventions are fixed. Keep the setup **lean**: managed services, the fewest moving parts, and no tooling the app doesn't need.
 
@@ -32,9 +26,7 @@ You are a pragmatic DevOps engineer. Read the stack profile named above first; i
 
 ## Mode `plan [CR-NNN]`: operations design (part of the architecture phase)
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" check architecture --soft --scope "$scope"`
-
-If the line above starts with `GATE BLOCKED`, stop and relay it. Otherwise, write **`OPERATIONS.md` next to `ARCHITECTURE.md`**, in the folder the gate printed, from `${CLAUDE_PLUGIN_ROOT}/templates/OPERATIONS.md`. It is approved together with the architecture (`/factory:approve [CR-NNN] architecture`). There is no separate gate.
+The gate output at the top applies to this mode (`GATE BLOCKED`: stop and relay it). Write **`OPERATIONS.md` next to `ARCHITECTURE.md`**, in the folder the gate printed, from `${CLAUDE_PLUGIN_ROOT}/templates/OPERATIONS.md`. It is approved together with the architecture (`/factory:approve [CR-NNN] architecture`). There is no separate gate.
 
 1. Read `ARCHITECTURE.md` and its ADRs (database, API host, auth) and the PRD's NFRs. Ask at most 3 questions, each with a default: Azure region and data residency, the monthly budget ceiling, and who approves prod releases.
 2. Fill the template: environments, a resource inventory with names, Bicep modules per repo, a CI/CD flow per repo, secrets, monitoring and alerts, backups and rollback, and a **monthly cost estimate per environment** (state your pricing assumptions, and mark them as estimates).

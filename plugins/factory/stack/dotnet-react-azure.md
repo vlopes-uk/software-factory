@@ -69,6 +69,27 @@ Every factory role reads this file. These are the **fixed** choices. Only the de
 - Commands (agents use the quiet forms): `npm ci --no-audit --no-fund --loglevel=error`, `npm run lint -- --quiet` (ESLint), `npm run typecheck` (`tsc --noEmit`), `npm run i18n:check`, `npm run build --silent`, and the **affected tests** only: `npx vitest related --run --maxWorkers=3 --reporter=dot <changed source files>` plus `npx vitest run --maxWorkers=3 --reporter=dot <changed test files>`, and `npx playwright test <changed spec files> --reporter=line`. When shared code changes (test setup, `src/mocks/**`, `src/app/**`, `src/components/`), widen to the folders that import it, not to the whole suite. Always keep `--maxWorkers=3`.
 - **CI is the full-suite gate.** Agents never run the full `npm test` or the full `npx playwright test`; CI runs both. Agents report `full suite: left to CI`.
 
+## Verify: the affected tests (developers and QA run exactly this; CI is the full-suite gate)
+
+Never run the full suite locally: CI runs it on the same machine, and extra full runs make CI time out. Take the changed files from `git diff --name-only --diff-filter=d $(git merge-base origin/main HEAD)` (QA: `gh pr diff <n> --repo <repo> --name-only`). Run everything quietly and read failures only (`| tail -n 60` or `grep -A 20` on the error).
+
+**api**
+- `dotnet build -warnaserror -v q -clp:ErrorsOnly`
+- `dotnet format --verify-no-changes -v q`
+- `dotnet test --no-build --nologo -v q --logger "console;verbosity=minimal" --filter "<filter>"`, where the filter is `FullyQualifiedName~<Feature namespace>` for every feature namespace touched (unit and integration tests), joined with `|`, plus the guard tests that check every operation: `FullyQualifiedName~ContractConformanceTests|FullyQualifiedName~AuthorizationTests|FullyQualifiedName~BodyBindingTests` (or this repo's names; `CODEMAP.md` lists them)
+- QA also: `dotnet list package --vulnerable`
+- **Shared code changed?** (`Program.cs`, DI modules, shared Domain/Infrastructure types, the `WebApplicationFactory` fixture or other test setup.) Widen the filter to the test namespaces that use it (`grep -rl "<TypeName>" tests/ | xargs -n1 dirname | sort -u`), **not** to the whole suite. If practically every test uses it, keep the features plus the guard tests and write `shared code changed: <file>; wider run left to CI` in the PR.
+- While working: `dotnet test --filter "FullyQualifiedName~<Feature>"`.
+
+**web**
+- `npm ci --no-audit --no-fund --loglevel=error`, `npm run lint -- --quiet`, `npm run typecheck` (its `pre` script regenerates the API types), `npm run i18n:check`
+- `npx vitest related --run --maxWorkers=3 --reporter=dot <changed source files>` and `npx vitest run --maxWorkers=3 --reporter=dot <changed test files>`
+- `npm run build --silent`
+- `npx playwright test <spec files touched> --reporter=line` (where the environment allows)
+- QA also: `npm audit --omit=dev --audit-level=high`
+- **Shared code changed?** (test setup or `vitest.config`, the MSW store or `src/mocks/**`, `src/app/**`, shared components in `src/components/`.) Widen to the folders that import it (`grep -rl "<module path>" src | xargs -n1 dirname | sort -u`) with `npx vitest run --maxWorkers=3 --reporter=dot <folders>`, **not** the whole suite. If practically every test uses it, run the feature folders plus `src/components` and `src/mocks`, and write `shared code changed: <file>; wider run left to CI` in the PR.
+- Never `npm test` without files; always `--maxWorkers=3`. While working: `npx vitest run --maxWorkers=3 <path>` (or `-t <name>`).
+
 ## Azure and delivery
 
 - **Web:** Azure Static Web Apps, with a PR preview environment for every pull request.

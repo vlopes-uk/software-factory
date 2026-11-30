@@ -70,13 +70,13 @@ def test_check_off_ok_stale_and_pause():
         out = gate(tmp, env, "2026-11-29T15:05:00Z", "limits", "check", "--task", "api#12")
         assert out.startswith("LIMITS OK: 5h 42%") and "no cost history yet" in out and "est 2h" in out, out
         out = gate(tmp, env, "2026-11-29T16:00:00Z", "limits", "check")
-        assert out.startswith("LIMITS PAUSE: the last usage reading is 60 min old"), out
-        assert gate(tmp, env, "2026-11-29T16:00:00Z", "limits", "show").count("Not paused") == 1  # stale doesn't persist
+        assert out.startswith("LIMITS OK: 5h 42%") and "last reading 60 min old" in out, out  # old alone never blocks
+        assert gate(tmp, env, "2026-11-29T16:00:00Z", "limits", "show").count("Not paused") == 1
         write_reading(fhome, "2026-11-29T16:00:00Z", 91, 30)
         out = gate(tmp, env, "2026-11-29T16:01:00Z", "limits", "check")
         assert out.startswith("LIMITS PAUSE: 5h at 91%, limit 90%"), out
         out = gate(tmp, env, "2026-11-29T16:30:00Z", "limits", "check")
-        assert out.startswith("LIMITS PAUSED: 5h at 91%"), out                   # recorded until the reset
+        assert out.startswith("LIMITS PAUSED: usage limits (5h at 91%") and "/factory:autonomy resume" in out, out
         out = gate(tmp, env, "2026-11-29T18:41:00Z", "limits", "check")
         assert not out.startswith("LIMITS PAUSED"), out                          # reset passed: pause cleared
         write_reading(fhome, "2026-11-29T18:41:00Z", 91, 30)                     # window reset -> counts as 0%
@@ -139,6 +139,49 @@ def test_setup_and_manual_pause():
         assert out.startswith("LIMITS PAUSED: usage limit hit; until"), out
         assert gate(tmp, env, "2026-11-29T15:30:00Z", "limits", "check").startswith("LIMITS PAUSED")
         assert gate(tmp, env, "2026-11-29T16:01:00Z", "limits", "check").startswith("LIMITS OFF")  # 1h default passed
+
+
+def test_old_reading_after_idle_does_not_deadlock():
+    """The 2026-11-29 incident: no session for 4h, so the reading was old and every run refused to start."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env, fhome = setup(tmp)
+        write_reading(fhome, "2026-11-29T18:34:00Z", 3, 37, five_reset="2026-11-29T22:50:00Z")
+        out = gate(tmp, env, "2026-11-29T22:51:00Z", "limits", "check")
+        assert out.startswith("LIMITS OK: 5h 0% (new window) · 7d 37%") and "257 min old" in out, out
+        assert not (fhome / "limits-history.jsonl").exists()                     # old readings aren't learned from
+        # an old reading that was already over the line still pauses
+        write_reading(fhome, "2026-11-29T18:34:00Z", 95, 37, five_reset="2026-11-29T22:50:00Z")
+        out = gate(tmp, env, "2026-11-29T19:30:00Z", "limits", "check")
+        assert out.startswith("LIMITS PAUSE: 5h at 95%"), out
+        write_reading(fhome, "2026-11-29T18:34:00Z", 20, 95)
+        assert gate(tmp, env, "2026-11-29T19:30:00Z", "limits", "resume")
+        assert gate(tmp, env, "2026-11-29T19:31:00Z", "limits", "check").startswith("LIMITS PAUSE: weekly usage at 95%")
+
+
+def test_user_pause_is_not_a_limits_pause():
+    with tempfile.TemporaryDirectory() as tmp:
+        env, fhome = setup(tmp)
+        write_reading(fhome, "2026-11-29T18:40:00Z", 10, 20, five_reset="2026-11-29T22:50:00Z")
+        out = gate(tmp, env, "2026-11-29T18:44:00Z", "autonomy", "pause", "paused", "by", "you", "during", "api#317")
+        assert out.startswith("AUTONOMY PAUSED: paused by you during api#317"), out
+        st = json.loads((fhome / "run-state-bk-product.json").read_text())
+        assert st["stopped"]["until"] is None and "paused" not in st                # no end time, not a limits pause
+        out = gate(tmp, env, "2026-11-29T18:50:00Z", "limits", "check")
+        assert out.startswith("LIMITS OK") and "you paused the factory" in out, out  # a run by hand still goes
+        show = gate(tmp, env, "2026-11-29T18:50:00Z", "limits", "show")
+        assert "Paused by you: paused by you during api#317 (until you resume)" in show, show
+        assert "Paused for usage limits" not in show
+        gate(tmp, env, "2026-11-29T18:51:00Z", "limits", "pause", "usage limit reached")
+        out = gate(tmp, env, "2026-11-29T18:52:00Z", "autonomy", "resume")
+        assert out.startswith("AUTONOMY RESUMED: lifted your pause and the usage-limits pause."), out
+        st = json.loads((fhome / "run-state-bk-product.json").read_text())
+        assert "stopped" not in st and "paused" not in st
+        assert gate(tmp, env, "2026-11-29T18:53:00Z", "autonomy", "resume").startswith("AUTONOMY RESUMED: nothing")
+        h = lambda cmd: subprocess.run([sys.executable, str(PLUGIN / "hooks" / "protect_state.py")],
+                                       input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                                       capture_output=True, text=True, cwd=tmp, env=env).returncode
+        assert h('bash "/p/scripts/gate" autonomy resume') == 2                     # lifting is the human's
+        assert h('bash "/p/scripts/gate" autonomy pause "paused by you"') == 0      # recording it isn't
 
 
 if __name__ == "__main__":

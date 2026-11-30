@@ -3,7 +3,7 @@ name: bug
 description: Report a bug. Short intake, triage against the approved specs (code bug / spec gap / infrastructure), duplicate check, then a prioritised fix task with reproduction steps and a mandatory regression test.
 disable-model-invocation: true
 argument-hint: "<what went wrong, in your own words>"
-allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue list *) Bash(gh issue view *) Bash(gh label create *) Read Glob Grep
+allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue list *) Bash(gh issue view *) Read Glob Grep
 ---
 
 # Bug report
@@ -64,7 +64,7 @@ When unsure between "code bug" and "spec gap", ask the user one question: "Shoul
 
 ## 4. Draft the fix task, show it, then create it after "go"
 
-Title: `[BUG-NNN] <short symptom>`, using the id from "Next bug id" above. Labels: `factory:task`, `bug`, `be` or `fe`, `severity:<level>`. Create any missing labels first with `gh label create --force`, in these colours: bug `d73a4a`, severity critical `b60205`, high `d93f0b`, medium `fbca04`, low `c5def5`.
+Title: `[BUG-NNN] <short symptom>`, using the id from "Next bug id" above. Labels: `factory:task`, `bug`, `be` or `fe`, `severity:<level>` (they come with the factory's labels; if one is missing, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" labels ensure`).
 
 Body (the estimate uses the history above: the `bug` category when it has enough samples, else the broader ones):
 
@@ -105,6 +105,6 @@ Report the new issue link and what happens next:
 - If the story it implements was closed, `/factory:status` reopens it automatically until the fix is merged.
 - `critical` and `high` bugs are picked **before** feature work by `/factory:build next`. To fix it right now, run `/factory:build <repo-key>#<n>`.
 - **Found in prod, and `critical` or `high`?** A normal fix waits for the next release, and that release ships everything else on `main` too. If prod can't wait, suggest `/factory:hotfix <repo-key>#<n>`: it considers a rollback first, then fixes it on a branch cut from what prod runs and ships only that.
-- With autonomy `assisted` or `autopilot`, the fix runs through developer → QA → fix rounds automatically. You still merge.
+- In assisted or autonomous mode, the fix runs through developer → CI → QA → fix rounds automatically. Assisted asks for your OK before merging; autonomous merges it if it passes the merge rules.
 
 Never edit the specs or code yourself, and never close or merge anything.
