@@ -42,6 +42,7 @@ import limits
 import notify
 
 CHECK_EVERY = 120
+CHECK_TIMEOUT = 300
 FLUSH_EVERY = 60
 LAUNCH_GAP_MIN = 15
 REF = re.compile(r"\b((?:api|web)#\d+|[\w.-]+/[\w.-]+#\d+)\b")
@@ -137,7 +138,13 @@ def launch(prompt: str) -> str:
         with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:
             f.write("LAUNCH " + cmd + "\n")
     else:
-        subprocess.Popen(cmd, shell=True, cwd=str(gate.ROOT))
+        # Detached, with no handles of ours: the run lives for an hour, and a child that inherited this process's
+        # output pipe kept the watcher's `watch check` call (and with it the whole loop: Telegram, the channel,
+        # replies) blocked until the run ended.
+        flags = (0x00000008 | 0x00000200) if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen(cmd, shell=True, cwd=str(gate.ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
+                         start_new_session=os.name != "nt")
     notify.update_state(launched=limits.iso(limits.now_dt()))
     notify.emit("run-launch", f"▶ starting a run: {prompt}")
     return f"LAUNCH: {prompt}"
@@ -471,8 +478,13 @@ def loop(once: bool) -> None:
         if now - last_check >= CHECK_EVERY or once:
             last_check = now
             for d in reg:
-                p = subprocess.run([sys.executable, str(Path(__file__).with_name("gate.py")), "watch", "check"], cwd=d,
-                                   capture_output=True, text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=d))
+                try:  # never let one product's check stall the loop (Telegram, the channel, replies)
+                    p = subprocess.run([sys.executable, str(Path(__file__).with_name("gate.py")), "watch", "check"], cwd=d,
+                                       capture_output=True, text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=d),
+                                       timeout=CHECK_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    print(f"{time.strftime('%H:%M')} {Path(d).name}: check took over {CHECK_TIMEOUT}s; skipped", flush=True)
+                    continue
                 print(f"{time.strftime('%H:%M')} {Path(d).name}: {p.stdout.strip()[:200] or p.stderr.strip()[:200]}", flush=True)
         if now - last_flush >= FLUSH_EVERY or once:
             last_flush = now

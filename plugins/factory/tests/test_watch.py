@@ -342,6 +342,23 @@ def test_modes_switch_the_watcher_and_start_it():
     w2.running_pid = lambda: 4242
     assert "running (pid 4242)" in w2.ensure_running()
 
+def test_a_launched_run_never_blocks_the_watcher():
+    """2026-11-30: the launched console inherited the watcher's output pipe, so `watch check` (and the whole loop:
+    the Telegram channel, alerts, replies) waited until the run ended, about an hour."""
+    import time
+    tmp, env, fhome = product_repo()
+    cfg = json.loads((fhome / "notify.json").read_text())
+    cfg["launch"] = f'"{sys.executable}" -c "import time; time.sleep(20)" {{prompt}}'   # a "run" that lasts 20s
+    (fhome / "notify.json").write_text(json.dumps(cfg))
+    real = {k: v for k, v in dict(os.environ, **env).items() if k != "FACTORY_GH_FIXTURE"}  # really start it
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import watch; print(watch.launch('/factory:build next'))"
+    t0 = time.monotonic()
+    p = subprocess.run([sys.executable, "-c", code, str(PLUGIN / "scripts")], cwd=tmp, env=real,
+                       capture_output=True, text=True, timeout=15)
+    assert p.stdout.strip() == "LAUNCH: /factory:build next", (p.stdout, p.stderr)
+    assert time.monotonic() - t0 < 8, "the caller waited for the launched run"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
