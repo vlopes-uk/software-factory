@@ -76,10 +76,8 @@ def gh(args: list[str], ok_codes: tuple = (0,)) -> str:
             _calls[key] = i + 1
             val = val["seq"][min(i, len(val["seq"]) - 1)]
         return val if isinstance(val, str) else json.dumps(val)
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if out.returncode not in ok_codes and not out.stdout.strip():
-        raise RuntimeError(out.stderr.strip() or f"gh {' '.join(args)} failed ({out.returncode})")
-    return out.stdout
+    import ghx
+    return ghx.run(args, ok_codes, output_beats_exit_code=True)
 
 
 def config() -> dict:

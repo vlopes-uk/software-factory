@@ -1,8 +1,8 @@
 ---
 name: qa
-description: QA. `plan` writes the test plan from approved specs; `review <api#PR|web#PR>` runs the QA reviewer subagent on a developer PR; `manual` lists and times your manual QA checks.
+description: QA. `plan` writes the test plan from approved specs; `review` re-checks it after upstream changes; `pr <api#PR|web#PR>` runs the QA reviewer subagent on a developer PR; `manual` lists and times your manual QA checks.
 disable-model-invocation: true
-argument-hint: "plan [CR-NNN] | review-plan [CR-NNN] | review <api#PR | web#PR> | manual [start|done|log|estimate] [MAN-NN] ..."
+argument-hint: "plan [CR-NNN] | review [CR-NNN] | pr <api#PR | web#PR> | manual [start|done|log|estimate] [MAN-NN] ..."
 allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue *) Bash(gh pr view *) Read Write Edit Glob Grep
 ---
 
@@ -10,22 +10,9 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue *
 
 Mode requested: **$0** (argument: $1)
 
-## Gate status
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" context qa "$ARGUMENTS"`
 
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" status`
-
-## Factory config
-
-!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" config`
-
-The gate rules depend on the mode:
-
-- `plan` requires **planning** = `approved` for main. `plan CR-NNN` requires that CR's planning to be approved; run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" check test-plan --scope CR-NNN` to confirm.
-- `review` of a change-request task (the issue body contains `Change request: CR-NNN`) requires that CR's build = `ready`.
-- `review` requires **build** = `ready`.
-- `manual` needs no gate: it only records your own time.
-
-If the required status isn't met, stop and tell the user which phase needs approving first. Don't work around it.
+The `QA MODE:` line above says which mode this is; follow only that section. In `plan` and `review` mode the gate check above applies (`GATE BLOCKED`: stop and relay it). `pr` needs the task's build phase open (the prompt command checks the clone; the developer's gate already checked the build). `manual` needs no gate: it only records your own time.
 
 ---
 
@@ -49,20 +36,14 @@ You are a senior QA engineer. Every acceptance criterion in the PRD must be prov
    Then define test data and environments (local, PR preview, dev, prod).
 2. **Traceability matrix.** One row per acceptance criterion: story/AC ID, test case ID, level, repo, owning task (`owner/repo#N`), automated (yes/no).
 3. **NFR checks** with concrete thresholds (for example, p95 latency on named endpoints, zero serious axe violations, `dotnet list package --vulnerable` and `npm audit` with no highs).
-4. **Manual checks** (§4 of the template): only what really can't be automated. Give each one **Your hours**: how long the product owner will need to run it by hand (devices, setup, reading, retries), in 0.25h steps. Read `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time calibration` first: if the `manual` category has enough samples, scale your estimates by its factor and say so under the table.
+4. **Manual checks** (§4 of the template): only what really can't be automated. Give each one **Your hours**: how long the product owner will need to run it by hand (devices, setup, reading, retries), in 0.25h steps. If the estimation history above has enough `manual` samples, scale your estimates by its factor and say so under the table.
 5. Point out ACs that are ambiguous or untestable, and send them back via `/factory:po revise ...`.
 6. **Change request (`plan CR-NNN`):** write the delta `TEST-PLAN.md` in the CR's `05-qa/` folder. It holds rows only for the CR's new or modified acceptance criteria, plus regression cases for any existing operation marked BREAKING. Hand off with `/factory:approve CR-NNN test-plan`.
-7. Hand off: "Review `TEST-PLAN.md`, then run `/factory:approve test-plan`. The build phase then opens: `/factory:build api#<n>`."
+7. Hand off (see the hand-off rule above): "Review `TEST-PLAN.md`, then `/factory:approve test-plan`. The build phase then opens: `/factory:build api#<n>`."
 
-## Mode `review-plan [CR-NNN]`: re-check the test plan after upstream changes
+## Mode `review [CR-NNN]`: re-check the test plan after upstream changes
 
-Use this mode when the test plan is `stale`, or the user asks for it.
-
-1. Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" review test-plan`, adding `--scope CR-NNN` for a change request. It shows the diff of the upstream documents since the test plan was approved.
-2. If nothing changed upstream, say so and recommend `/factory:approve [CR-NNN] test-plan` as-is.
-3. Otherwise show an impact table with one row per upstream change: change → impact (`none`/`update`/`question`) → the affected traceability rows and test cases → the proposed change. Cover new or changed acceptance criteria, removed ones (retire their tests), changed NFR thresholds, and tasks that were renamed or re-split (fix the owning-task column). Add regression cases for anything marked BREAKING.
-4. After an explicit "go", edit only those rows, and add a `## Revision history` line.
-5. Hand off with `/factory:approve [CR-NNN] test-plan`.
+Follow *Review mode* in the instructions above (the old `/factory:qa review-plan` still lands here). QA-specific checks for the impact table: new or changed acceptance criteria, removed ones (retire their tests), changed NFR thresholds, and tasks that were renamed or re-split (fix the owning-task column). Add regression cases for anything marked BREAKING. The affected rows are traceability rows and test cases.
 
 ## Mode `manual`: your manual QA checks
 
@@ -83,12 +64,11 @@ The manual checks (MAN-NN) are run by the user, and they take real time, so the 
 - Checks with no estimate are not in the totals. If any show `-` as their estimate, propose one per check (devices, setup, reading, retries; 0.25h steps) and record each with `time estimate` after the user agrees.
 - After any change, refresh the dashboard data: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time export --quiet`.
 
-## Mode `review`: review PR $1
+## Mode `pr <api#PR | web#PR>`: review a developer's PR
 
-Resolve `$1` with the config: `api#31` means a PR in `repos.api.github`, and `web#31` means one in `repos.web.github`. Then delegate to the **qa-reviewer** subagent (Agent tool, `subagent_type: "factory:qa-reviewer"`) with:
+(The old `/factory:qa review api#31` still lands here.)
 
-> Review pull request `<owner/repo>#<n>`. Local clone: `<absolute clone path>`. Product repo with the specs: `<absolute path of the current directory>`. Stack profile: `${CLAUDE_PLUGIN_ROOT}/stack/dotnet-react-azure.md`. Check it against its linked task issue, the acceptance criteria, the binding contract, and TEST-PLAN.md, and post your review on the PR. If the issue says `Change request: CR-NNN` and that CR is open, the binding contract and test plan are the ones in `docs/factory/changes/CR-NNN-*/`.
-
-Around the dispatch, record the QA time on the **task** (`Closes #N` in the PR body), not the PR: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time start <repo-key>#<task n> qa` before, and `… time stop <repo-key>#<task n> qa --result <passed|changes> --tokens <N>` after, with `<N>` the subagent's total tokens from the Agent tool's result (duplicates with the reviewer's own records are ignored; the tokens are still recorded).
-
-When it returns, give the user its verdict and the key findings in under 10 lines. Remind them that **merging is their gate**. If changes were requested, suggest `/factory:build <repo-key>#<issue> fix`.
+1. `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" prompt qa <the PR ref>`. On `PROMPT BLOCKED`, relay it and stop.
+2. `… gate time start <its TASK: line> qa`, then call the Agent tool with `subagent_type` = its `AGENT:` line, `model` = its `MODEL:` line if any, and the prompt = everything after `PROMPT:`, verbatim.
+3. When it returns: `… gate time stop <task> qa --result <passed|changes> --tokens <N>`, with `<N>` the subagent's total tokens from the Agent tool's result. If it returned `ESCALATE: full review (…)`, stop with `--result escalated` and do steps 1–3 again with `prompt qa <ref> --full`.
+4. Give the user its verdict and the key findings in under 10 lines. If changes were requested, suggest `/factory:build <repo-key>#<issue> fix`. If it passed, the merge is the next step: in manual mode on GitHub; otherwise `/factory:build <ref>` takes it through the merge step (an OK in assisted mode).

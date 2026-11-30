@@ -13,14 +13,16 @@ What one product check does:
     Green: a channel line.
   - merged PRs: a channel line each.
   - blocked tasks (label factory:blocked): alert with the developer's question; reply to answer it.
-  - the run lock: a run whose heartbeat is older than 30 minutes, with no agent timer running, is cleared.
+  - the run lock: a run whose heartbeat is older than 30 minutes, with no agent timer of that run running
+    (for at most 3 hours), is cleared.
   - starting runs: when no run is working, the factory isn't paused (limits or your Pause), a task is ready
-    and the usage limits allow it, start a fresh interactive Claude Code session with `/factory:build next`
-    (or ask Go/Skip first when confirm_dispatch is on). At most one launch per 15 minutes.
+    and the usage limits allow it: in assisted mode it asks your OK (decide.py) and an OK starts the run for
+    that task; in autonomous mode it starts a fresh Claude Code session with `/factory:build next`. At most
+    one launch per 15 minutes; a launch that never becomes a run counts as failed (alert after 2, stop after 3).
   - the morning summary, once a day at summary_hour.
 
-What it does with ready tasks is the autonomy setting `watcher`: off (manual, assisted, autopilot: it only watches
-and alerts), suggest (the suggest preset: Go/Skip on Telegram) or start (the autonomous preset: it starts runs). Settings in ~/.factory/notify.json: summary_hour (8), launch (a command template with {dir}
+What it does with ready tasks follows the mode: manual (or `watcher off`): it only watches and alerts; assisted:
+it asks your OK; autonomous: it starts runs. Settings in ~/.factory/notify.json: summary_hour (8), launch (a command template with {dir}
 and {prompt}; the Windows default opens a new console running `claude "<prompt>"`).
 """
 from __future__ import annotations
@@ -43,7 +45,8 @@ CHECK_EVERY = 120
 FLUSH_EVERY = 60
 LAUNCH_GAP_MIN = 15
 REF = re.compile(r"\b((?:api|web)#\d+|[\w.-]+/[\w.-]+#\d+)\b")
-WIN_LAUNCH = 'start "factory" /D "{dir}" cmd /k claude "{prompt}"'
+WIN_LAUNCH = 'start "factory" /D "{dir}" cmd /c claude "{prompt}"'  # /c: the console closes when the run ends
+MAX_FAILED_LAUNCHES = 3
 
 
 def gh_json(args: list[str]):
@@ -62,10 +65,8 @@ def gh_do(args: list[str]) -> str:
         with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:
             f.write(" ".join(args).replace("\n", "\\n") + "\n")
         return ""
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip()[:300] or f"gh {' '.join(args)} failed")
-    return out.stdout
+    import ghx
+    return ghx.run(args)
 
 
 def registry_path() -> Path:
@@ -89,12 +90,13 @@ def gate_out(*args: str) -> str:
     return p.stdout
 
 
-def can_start() -> tuple[bool, str]:
+def can_start(by_human: bool = False) -> tuple[bool, str]:
+    """May a run start now? `by_human`: your OK asked for it (the mode doesn't matter then)."""
     st = notify.run_state()
     eff, _ = gate.effective_autonomy(json.loads(gate.CONFIG.read_text(encoding="utf-8")))
-    if eff["watcher"] == "off":
-        return False, (f"the watcher only watches (autonomy preset {eff['preset']}; "
-                       "/factory:autonomy preset suggest or autonomous)")
+    if not by_human and eff["watch_action"] == "off":
+        return False, (f"the watcher only watches (mode {eff['preset']}"
+                       + (", watcher off" if eff["preset"] != "manual" else "") + ")")
     stop = st.get("stopped")
     if stop:
         until = limits.parse_ts(stop.get("until"))
@@ -106,7 +108,23 @@ def can_start() -> tuple[bool, str]:
     launched = limits.parse_ts(st.get("launched"))
     if launched and (limits.now_dt() - launched).total_seconds() < LAUNCH_GAP_MIN * 60:
         return False, "a run was started a few minutes ago"
+    if launched:  # launched over LAUNCH_GAP_MIN ago and no run ever began (`run begin` clears it): it failed
+        fails = int(st.get("launch_failures", 0)) + 1
+        notify.update_state(launched=None, launch_failures=fails)
+        if fails >= MAX_FAILED_LAUNCHES:
+            notify.update_state(stopped={"until": None, "reason": f"{fails} launches in a row didn't start a run"})
+            notify.alert("paused", f"{fails} launches in a row didn't start a run, so the watcher stopped launching. "
+                         "Check that `claude` starts in the product repo, then tap Continue.")
+            return False, "launches keep failing"
+        if fails >= 2:
+            notify.alert("needs-you", f"The last {fails} launches didn't start a run (the console may have closed "
+                         "or stopped at a prompt). The watcher tries once more.")
     return True, ""
+
+
+def skip_today(ref: str) -> None:
+    today = limits.now_dt().astimezone().date().isoformat()
+    limits.update_json(wstate_path(), lambda ws: ws.setdefault("skipped", {}).setdefault(today, []).append(ref))
 
 
 def launch(prompt: str) -> str:
@@ -148,13 +166,12 @@ def maybe_start(ws: dict) -> str | None:
         return None
     first = ordered[0]
     eff, _ = gate.effective_autonomy(json.loads(gate.CONFIG.read_text(encoding="utf-8")))
-    if eff["watcher"] == "suggest" or eff["confirm_dispatch"]:
-        asked = ws.setdefault("asked", {})
-        if asked.get(first) == today:
+    if eff["watch_action"] == "suggest":  # assisted: your OK starts it (one question at a time)
+        import decide
+        if decide.items(kind="start"):
             return None
-        asked[first] = today
-        notify.alert("start", f"Ready to start: {first}. Start it?", task=first)
-        return f"ASKED: {first}"
+        line = next((l.strip() for l in plan.splitlines() if first in l), first)
+        return decide.ask("start", first, f"Start {first}? {line[:160]}")
     return launch("/factory:build next" if first == m.group(1) else f"/factory:build {first}")
 
 
@@ -246,12 +263,12 @@ def morning_summary(ws: dict) -> None:
     lines = [f"Last 24h: {count('run-begin')} run(s), {count('pr-opened')} PR(s) opened, {count('merged')} merged, "
              f"{count('main-broken') + sum(1 for e in evs if e.get('type') == 'alert' and '🚨' in e.get('text', ''))} main failure(s)."]
     lines += [l.strip() for l in usage[1:3] if l.strip()]
-    auto = [e["text"].replace("🔀 auto-merged ", "") for e in evs if e.get("type") == "merged" and "auto-merged" in e.get("text", "")]
+    auto = [e["text"].replace("🔀 ", "") for e in evs if e.get("type") == "factory-merged"]
     if auto:
-        lines.append("Auto-merged: " + "; ".join(auto[:8]))
-    shadow = gate_out("merge", "shadow-report").splitlines()
-    if shadow and shadow[0].startswith("SHADOW REPORT:") and "no shadow calls" not in shadow[0]:
-        lines.append(shadow[0].replace("SHADOW REPORT: ", "Shadow mode: "))
+        lines.append("Merged by the factory: " + "; ".join(auto[:8]))
+    waiting = [l for l in gate_out("decide", "list").splitlines() if l.startswith("DECIDE OPEN:")]
+    if waiting:
+        lines.append("Waiting for your OK: " + "; ".join(l.split(": ", 1)[1].split(" (asked")[0] for l in waiting[:6]))
     open_alerts = [e["text"] for e in evs if e.get("type") == "alert"][-5:]
     if open_alerts:
         lines.append("Recent alerts:\n" + "\n".join(open_alerts))
@@ -297,38 +314,38 @@ def handle_reply(r: dict) -> None:
         msg = launch(f"/factory:build {issue}") if ok else f"queued: {why}"
         notify.chat_reply(f"Posted on {issue} and unblocked it. {msg.replace('LAUNCH: ', 'Started ')}", r.get("reply_to"))
         return
-    data = (r.get("data") or "").split("|")
+    data = notify.resolve_button(r.get("data") or "").split("|")
     action, arg = data[0], data[1:]
     st_until = lambda: (limits.now_dt().astimezone().replace(hour=min(max(int(notify.config().get("summary_hour", 8)), 0), 23), minute=0,
                                                               second=0) + _dt.timedelta(days=1))
-    if action == "go" and arg:
-        ok, why = can_start()
+    if action == "d" and len(arg) >= 2:  # OK / Hold on a question (decide.py)
+        import decide
+        notify.chat_reply(decide.answer(arg[0], "ok" if arg[1] == "ok" else "hold", "phone").replace("DECIDE: ", ""))
+    elif action == "go" and arg:  # buttons on messages from before OK/Hold
+        ok, why = can_start(by_human=True)
         notify.chat_reply(launch(f"/factory:build {arg[0]}").replace("LAUNCH: ", "Started ") if ok else f"Can't start now: {why}.")
     elif action == "skip" and arg:
-        ws = limits.read_json(wstate_path())
-        today = limits.now_dt().astimezone().date().isoformat()
-        ws.setdefault("skipped", {}).setdefault(today, []).append(arg[0])
-        limits.write_json(wstate_path(), ws)
+        skip_today(arg[0])
         notify.chat_reply(f"Skipped {arg[0]} for today.")
     elif action == "hold" and arg:
         repo, num = arg[0].rsplit("#", 1)
         gh_do(["pr", "edit", num, "--repo", repo, "--add-label", "hold"])
         notify.emit("hold", f"✋ hold on {arg[0]}", url=f"https://github.com/{repo}/pull/{num}")
         notify.chat_reply(f"Added `hold` to {arg[0]}.")
-    elif action == "merge" and arg:
+    elif action == "merge" and arg:  # buttons on messages from before OK/Hold: the same rules as an OK
         notify.chat_reply(merge_from_phone(arg[0]))
     elif action == "rerun" and len(arg) >= 2:
         gh_do(["run", "rerun", arg[1], "--repo", arg[0], "--failed"])
         notify.chat_reply("Re-running the failed jobs.")
     elif action == "stoptoday":
         until = st_until()
-        notify.update_state(stopped={"until": limits.iso(until), "reason": "stopped for today"})
+        limits.user_pause("stopped for today", until)
         notify.emit("paused", f"⏸ stopped for today, until {limits.hhmm(until)}")
         notify.chat_reply(f"OK: no new runs until {limits.hhmm(until)}.")
     elif action == "pause":
         limits.user_pause("paused from Telegram")
-        notify.emit("paused", "⏸ factory paused from Telegram")
-        notify.chat_reply("Paused: the watcher starts no runs until you tap Continue.")
+        notify.alert("paused", "Factory paused from Telegram: no new runs until you tap Continue "
+                     "(or /factory:autonomy resume).")
     elif action == "continue":
         limits.resume_all()  # Continue lifts every pause, a usage-limits one too: the next check re-reads the limits
         notify.emit("resumed", "▶ factory resumed")
@@ -339,24 +356,10 @@ def handle_reply(r: dict) -> None:
 
 
 def merge_from_phone(pr: str) -> str:
-    """You tapped Merge: allowed only for PRs that touch nothing sensitive and delete no tests."""
-    import tasks
+    """A Merge tap on an older message: exactly the rules of an OK (merge.reasons_for), minus the merge review."""
+    import merge
     repo, num = pr.rsplit("#", 1)
-    view = tasks.pr_view(repo, int(num))
-    files = [f.get("path", "") for f in view.get("files") or []]
-    sensitive = [f for f in files if tasks.TRIAGE_SENSITIVE.search(f)]
-    deleted_tests = [f.get("path") for f in view.get("files") or []
-                     if tasks.TRIAGE_DOCS_TESTS.search(f.get("path", "")) and not f.get("additions") and f.get("deletions")]
-    labels = {l.get("name") for l in view.get("labels") or []}
-    if sensitive or deleted_tests:
-        return f"Not merged: {pr} touches sensitive files ({', '.join((sensitive + deleted_tests)[:3])}). Merge it at the PC."
-    if "hold" in labels:
-        return f"Not merged: {pr} has the `hold` label."
-    if notify.run_state().get("main_broken"):
-        return "Not merged: main is broken. Fix main first."
-    gh_do(["pr", "merge", num, "--repo", repo, "--squash", "--delete-branch"])
-    notify.emit("merged", f"🔀 merged {pr} from Telegram", url=f"https://github.com/{repo}/pull/{num}")
-    return f"Merged {pr} (squash)."
+    return merge.merge_with_ok(repo, int(num), None, "phone")
 
 
 # ---------------------------------------------------------------- the loop

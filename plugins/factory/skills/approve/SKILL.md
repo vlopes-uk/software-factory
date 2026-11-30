@@ -19,7 +19,7 @@ The accepted forms are:
 - `/factory:approve CR-NNN <phase>`: a phase of a change request
 - `/factory:approve merge CR-NNN`: accept that the CR's docs have been merged into the main docs. Main is re-baselined, and the CR's tasks fall under the main build gate.
 - `/factory:approve EXP-NNN approach`: accept the exploration's `FINDINGS.md` and its chosen approach. This opens the proof of concept.
-- `/factory:approve EXP-NNN poc`: accept the proof of concept (`POC-BRIEF.md` + `POC-REPORT.md`) after trying the demo. With both approved, `/factory:explore promote EXP-NNN` can create the change request.
+- `/factory:approve EXP-NNN poc`: accept the proof of concept (`POC-BRIEF.md` + `POC-REPORT.md`) after trying the demo. With both approved, `/factory:explore EXP-NNN promote` can create the change request.
 
 If the output says `GATE:` or `Usage:` instead of `APPROVED:` or `MERGED:`, **nothing was approved**. Explain why, using the output, and stop.
 

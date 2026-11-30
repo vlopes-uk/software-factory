@@ -41,7 +41,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 
 import gate
@@ -58,11 +57,8 @@ _fixture: dict | None = None
 # ---------------------------------------------------------------- GitHub access
 
 def _gh_json(args: list[str]):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
-                         errors="replace")
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip() or f"gh {' '.join(args)} failed")
-    return json.loads(out.stdout or "[]")
+    import ghx
+    return ghx.json_out(args)
 
 
 def issues(repo: str, label: str) -> list[dict]:
@@ -353,9 +349,8 @@ def apply_action(a: dict) -> str:
     args = ["issue", a["op"], str(a["number"]), "--repo", a["repo"], "--comment", a["comment"]]
     if os.environ.get("FACTORY_GH_FIXTURE"):
         return "fixture: gh " + " ".join(args[:4])
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip() or "gh failed")
+    import ghx
+    ghx.run(args)
     return "ok"
 
 
@@ -407,6 +402,8 @@ def cmd(args: list[str]) -> None:
     if sub == "plan":
         target = (args[1] if len(args) > 1 else "").strip()
         extra = (args[2] if len(args) > 2 else "").strip()
+        if target.lower() == "fix" and extra:  # `/factory:build fix api#12` = `/factory:build api#12 fix`
+            target, extra = extra, "fix"
         if target.lower() == "next":
             sub, args = "next", ["next"]
         elif target.lower() == "story":

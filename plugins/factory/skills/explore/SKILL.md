@@ -1,9 +1,9 @@
 ---
 name: explore
-description: Explore an idea before it becomes a change request. Discuss feasibility and approaches (FINDINGS.md), build a functional proof of concept on spike branches, then promote it into a CR or reject it. `new <idea>`, `EXP-NNN`, `EXP-NNN poc [feedback]`, `promote EXP-NNN`, `reject EXP-NNN <why>`, `list`.
+description: Explore an idea before it becomes a change request. Discuss feasibility and approaches (FINDINGS.md), build a functional proof of concept on spike branches, then promote it into a CR or reject it. `new <idea>`, `EXP-NNN`, `EXP-NNN poc [feedback]`, `EXP-NNN promote`, `EXP-NNN reject <why>`, `list`.
 disable-model-invocation: true
-argument-hint: "new <idea> | EXP-NNN [question] | EXP-NNN poc [feedback] | promote EXP-NNN | reject EXP-NNN <why> | list"
-allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh label create *) Bash(git -C *) Read Write Edit Glob Grep WebSearch WebFetch
+argument-hint: "new <idea> | EXP-NNN [question] | EXP-NNN poc [feedback] | EXP-NNN promote | EXP-NNN reject <why> | list"
+allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(git -C *) Read Write Edit Glob Grep WebSearch WebFetch
 ---
 
 # Explore: $ARGUMENTS
@@ -24,7 +24,7 @@ An **exploration (EXP-NNN)** answers *"is this possible in our app, and how?"* b
 
 1. **Discuss** → `FINDINGS.md`: feasibility, 2–4 approaches, a recommendation, and what the PoC must prove. The human picks one → `/factory:approve EXP-NNN approach`.
 2. **PoC** → `POC-BRIEF.md`, spike code on `spike/EXP-NNN-<slug>` branches in the api and/or web repos (built by the BE/FE developer subagents in **spike mode**), and `POC-REPORT.md` with a demo the human runs locally → `/factory:approve EXP-NNN poc`.
-3. **Decide** → `/factory:explore promote EXP-NNN` creates a pre-filled change request, or the human runs `/factory:explore reject EXP-NNN <why>` and the findings stay on file.
+3. **Decide** → `/factory:explore EXP-NNN promote` creates a pre-filled change request, or the human runs `/factory:explore EXP-NNN reject <why>` and the findings stay on file.
 
 Explorations never block, and are never blocked by, the main cycle or change requests. Promotion needs both approvals; no step can be skipped. Use `/factory:change new` directly only when the user already knows what they want.
 
@@ -33,11 +33,11 @@ Explorations never block, and are never blocked by, the main cycle or change req
 | Input | Mode |
 | --- | --- |
 | empty or `list` | Summarise the exploration list above and each one's next step. Stop. |
-| `reject EXP-NNN <why>` | Already executed by the injection above. If it printed `REJECTED:`, relay it, then offer to remove the local spike worktrees (see **Cleanup**). If it printed `Usage:` or `GATE:`, explain and stop. You never reject anything yourself. |
+| `EXP-NNN reject <why>` (or `reject EXP-NNN <why>`) | Already executed by the injection above. If it printed `REJECTED:`, relay it, then offer to remove the local spike worktrees (see **Cleanup**). If it printed `Usage:` or `GATE:`, explain and stop. You never reject anything yourself. |
 | `new <idea>` | Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" explore new <idea words>`, then go straight into **Discuss** for the new id. |
 | `EXP-NNN poc [feedback]` | **PoC** |
 | `EXP-NNN [anything else]` | **Discuss** (start, or continue the conversation) |
-| `promote EXP-NNN` | **Promote** |
+| `EXP-NNN promote` (or `promote EXP-NNN`) | **Promote** |
 
 If the exploration above is `promoted` or `rejected`, its documents are frozen: say so and stop.
 
@@ -58,9 +58,9 @@ You are a pragmatic senior solutions architect who knows the stack profile (name
 3. **Research.** Use WebSearch and WebFetch for current libraries, Azure services, limits and prices. Prefer official docs. Never state a version, limit or price from memory.
 4. **Write `FINDINGS.md`** in the exploration folder from `${CLAUDE_PLUGIN_ROOT}/templates/explore/FINDINGS.md`. Leave `**Chosen approach:**` as the placeholder.
 5. **Present it in the chat, briefly:** the feasibility verdict, a comparison table of the approaches, your recommendation, and what the PoC would prove. Ask the user which approach they want. Then keep discussing: update `FINDINGS.md` as answers come in, and add or drop approaches when the user asks.
-6. **When the user picks one,** fill in the last line: `**Chosen approach:** <letter, name, one line why>`. Hand off: "Review `FINDINGS.md`, then `/factory:approve EXP-NNN approach`. Then `/factory:explore EXP-NNN poc`."
+6. **When the user picks one,** fill in the last line: `**Chosen approach:** <letter, name, one line why>`. Hand off: "Review `FINDINGS.md`, then `/factory:approve EXP-NNN approach`. Then `/factory:explore EXP-NNN poc`." Also send `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" notify alert approval "EXP-NNN approach is ready for /factory:approve EXP-NNN approach"`.
 
-If the verdict is clearly **No** (or not worth it), say so plainly and suggest `/factory:explore reject EXP-NNN <why>`. Writing up why something isn't possible is a valid outcome.
+If the verdict is clearly **No** (or not worth it), say so plainly and suggest `/factory:explore EXP-NNN reject <why>`. Writing up why something isn't possible is a valid outcome.
 
 ## PoC (you orchestrate; the developer subagents build)
 
@@ -77,7 +77,7 @@ If the verdict is clearly **No** (or not worth it), say so plainly and suggest `
 3. **Clones:** for each repo, run `git -C <path> status --porcelain` and `git -C <path> fetch origin`. The clone must exist and be clean; if not, stop and tell the user.
 4. **Dispatch** with the Agent tool: api → `factory:be-dev`, web → `factory:fe-dev`, in parallel when both are needed.
 
-   > Mode: **spike EXP-NNN** (iteration N). Follow your "Spike mode" instructions; they replace your normal workflow.
+   > Mode: **spike EXP-NNN** (iteration N). Mode file: `${CLAUDE_PLUGIN_ROOT}/agents/modes/spike.md`: read it first; it replaces your normal workflow.
    > Product repo (read-only for you): `<absolute path of the current directory>`
    > Code repo clone: `<absolute path>` (GitHub: `<owner/repo>`)
    > Branch: `spike/EXP-NNN-<slug>`, worktree `<clone>/../.factory-worktrees/<api|web>-EXP-NNN`
@@ -88,16 +88,16 @@ If the verdict is clearly **No** (or not worth it), say so plainly and suggest `
 5. **Report.** Write or update `POC-REPORT.md` from `${CLAUDE_PLUGIN_ROOT}/templates/explore/POC-REPORT.md`, using only what the developers observed. Never mark a claim ✅ that wasn't shown working. Merge both repos' run instructions into one demo script the user can follow.
 6. **Hand off:**
    - Try the demo: give the steps in the chat.
-   - If it does what you need: `/factory:approve EXP-NNN poc`.
+   - If it does what you need: `/factory:approve EXP-NNN poc`. (Send `… gate notify alert approval "EXP-NNN PoC is ready: try the demo, then /factory:approve EXP-NNN poc"`.)
    - To change something: `/factory:explore EXP-NNN poc <what to change>`.
-   - If it isn't worth it: `/factory:explore reject EXP-NNN <why>`.
+   - If it isn't worth it: `/factory:explore EXP-NNN reject <why>`.
 
    If the PoC disproved the chosen approach, say so, and suggest going back to **Discuss** to change `FINDINGS.md`. That marks the approach `changed`, and the human re-approves it.
 
 ## Promote
 
 1. Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" explore promote EXP-NNN`. If it prints `GATE:`, relay it and stop.
-2. If GitHub is configured, create the CR label in all three repos: `gh label create "cr:CR-NNN" --repo <repo> --color 7057ff --description "<title>" --force`.
+2. Create the CR label in all three repos: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" labels ensure cr:CR-NNN <title words>`.
 3. Tell the user the next step: `/factory:po CR-NNN`. Every CR role's gate check names this exploration. The PO starts from FINDINGS and POC-REPORT instead of a blank interview, and the Architect records the chosen approach as an ADR. The spike branches stay on GitHub as **reference only**: the CR's developers rebuild the feature properly, with tests and the contract.
 4. Offer **Cleanup**.
 

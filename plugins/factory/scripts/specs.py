@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 import gate
@@ -39,19 +38,8 @@ def resolve(target: str, cfg: dict) -> tuple[str, int]:
 
 
 def fetch_issue(repo: str, number: int) -> dict:
-    if os.environ.get("FACTORY_GH_FIXTURE"):
-        fx = json.loads(Path(os.environ["FACTORY_GH_FIXTURE"]).read_text(encoding="utf-8"))
-        pool = {k.lower(): v for k, v in fx.get("issues", {}).items()}
-        for i in pool.get(repo, []):
-            if i["number"] == number:
-                return i
-        raise RuntimeError(f"{repo}#{number} not found")
-    out = subprocess.run(["gh", "issue", "view", str(number), "--repo", repo, "--json",
-                          "number,title,body,labels"], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace")
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip() or "gh issue view failed")
-    return json.loads(out.stdout)
+    import ghx
+    return ghx.issue(repo, number, "number,title,body,labels")
 
 
 # ---------------------------------------------------------------- markdown helpers

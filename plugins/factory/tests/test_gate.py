@@ -588,31 +588,33 @@ def test_autonomy_settings_and_protection():
         cfgp = Path(repo) / ".factory/config.json"
         assert json.loads(cfgp.read_text())["autonomy"] == {"preset": "assisted"}
         out = run(repo, "autonomy")[1]
-        assert out.startswith("AUTONOMY assisted: auto QA on, 1 auto-fix round(s), asks before starting")
-        assert "Planning approvals, prod releases and sensitive-path merges always need you" in out
+        assert out.startswith("AUTONOMY assisted: QA runs automatically, 1 auto-fix round(s); asks for your OK before "
+                              "starting a task and before merging"), out
+        assert "Phase approvals, prod releases and merges of sensitive paths always need you" in out
         assert "Autonomy (build phase): assisted" in run(repo, "status")[1]
 
-        out = run(repo, "autonomy", "preset", "autopilot")[1]
-        assert "AUTONOMY SET: preset 'autopilot'" in out and "starts without asking" in out
-        assert "continues to next ready task (max 5 per run)" in out
+        out = run(repo, "autonomy", "autonomous")[1]
+        assert "AUTONOMY SET: mode 'autonomous'" in out and "starts ready tasks and goes on to the next (max 5 per run)" in out
+        assert "merges PRs that pass the merge rules" in out
         out = run(repo, "autonomy", "set", "max_fix_rounds", "3")[1]
         assert "max_fix_rounds = 3" in out and "3 auto-fix round(s)" in out
         assert "between 0 and 3; nothing changed" in run(repo, "autonomy", "set", "max_fix_rounds", "9")[1]
         assert "expects true/false" in run(repo, "autonomy", "set", "auto_qa", "maybe")[1]
         assert "can't be automated" in run(repo, "autonomy", "set", "auto_approve", "true")[1]
-        assert "expects one of off/shadow/low/normal" in run(repo, "autonomy", "set", "auto_merge", "true")[1]
-        assert "auto_merge = \"normal\"" in run(repo, "autonomy", "set", "auto_merge", "normal")[1]
-        assert "unknown preset" in run(repo, "autonomy", "preset", "yolo")[1]
-        assert "overrides cleared" in run(repo, "autonomy", "preset", "manual")[1]
-        assert "auto QA off" in run(repo, "autonomy")[1]
+        assert "merge = false" in run(repo, "autonomy", "set", "merge", "off")[1]
+        assert "asks for your OK before every merge (merge off)" in run(repo, "autonomy")[1]
+        assert "unknown mode" in run(repo, "autonomy", "preset", "yolo")[1]
+        assert "no longer exists" in run(repo, "autonomy", "preset", "autopilot")[1]
+        assert "overrides cleared" in run(repo, "autonomy", "manual")[1]
+        assert "you start every step" in run(repo, "autonomy")[1]
 
         # hand-edited config: bad values are clamped/ignored with warnings, never crash
         cfg = json.loads(cfgp.read_text())
-        cfg["autonomy"] = {"preset": "assisted", "max_parallel": 50, "auto_merge": True, "auto_approve": True, "auto_qa": "yes", "foo": 1}
+        cfg["autonomy"] = {"preset": "assisted", "max_parallel": 50, "merge": "yes", "auto_approve": True, "auto_qa": "yes", "foo": 1}
         cfgp.write_text(json.dumps(cfg))
         out = run(repo, "autonomy")[1]
-        assert "max_parallel' =50 clamped to 5" in out.replace("'max_parallel'=50", "max_parallel' =50") or "clamped to 5" in out
-        assert "'auto_approve' ignored" in out and "'auto_merge' must be one of off/shadow/low/normal" in out and "'auto_qa' must be true/false" in out and "unknown autonomy key 'foo'" in out
+        assert "clamped to 5" in out, out
+        assert "'auto_approve' ignored" in out and "'merge' must be true/false" in out and "'auto_qa' must be true/false" in out and "unknown autonomy key 'foo'" in out
 
         # hook: agents can't change autonomy, but can edit other config
         def h(event):
@@ -631,7 +633,8 @@ def test_autonomy_settings_and_protection():
                                                        "new_string": "me/booking-api"}}) == 0
         assert h({"tool_name": "MultiEdit", "tool_input": {"file_path": str(cfgp), "edits": [
             {"old_string": "x", "new_string": "y"}, {"old_string": "\"max_fix_rounds\": 1", "new_string": "\"max_fix_rounds\": 3"}]}}) == 2
-        assert h({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" autonomy preset autopilot'}}) == 2
+        assert h({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" autonomy preset autonomous'}}) == 2
+        assert h({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" autonomy autonomous'}}) == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" autonomy show'}}) == 0
         assert h({"tool_name": "Bash", "tool_input": {"command": "sed -i s/assisted/autopilot/ .factory/config.json"}}) == 2
 

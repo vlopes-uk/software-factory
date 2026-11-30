@@ -32,13 +32,13 @@ Usage:
   gate.py explore new <idea words...>     start an exploration (discuss -> PoC -> promote/reject)
   gate.py explore list|show EXP-NNN|check <approach|poc> EXP-NNN|promote EXP-NNN
   gate.py explore reject EXP-NNN <why>    human-only (via the /factory:explore injection)
-  gate.py autonomy [show | preset <manual|assisted|autopilot> | set <key> <value>]
-                                          build-phase autonomy (preset/set are human-only)
+  gate.py autonomy [show | manual | assisted | autonomous | set <key> <value> | pause | resume]
+                                          the mode = who gives the go-ahead (human-only, except show/pause)
   gate.py spec <api#N | web#N>            spec pack: only the spec excerpts that task references
   gate.py tasks list|next|story S-NN|plan <target> [x]
                                           task readiness for /factory:build (see tasks.py)
-  gate.py merge <repo> <pr> | shadow-report | protect <repo>
-                                          auto-merge by rule after the merge review (see merge.py)
+  gate.py merge <repo> <pr> | protect <repo>
+                                          what happens to a ready PR, by mode (see merge.py)
   gate.py merge-review record <repo> <pr> approve|hold <sha> <reason>
   gate.py rebase <repo> <pr>              rebase a conflicting PR; mechanical files by rule
   gate.py notify setup <token> | test | status | alert <kind> … | event <type> …
@@ -46,6 +46,16 @@ Usage:
   gate.py run begin | end [summary]       the run lock (one /factory:build run per product)
   gate.py watch [add | install | check | --once]
                                           the watcher: control loop between runs (see watch.py)
+  gate.py context <po|architect|design|plan|qa|devops> [input]
+                                          a role skill's context: gate, config and the instructions that apply
+  gate.py prompt dev <task> [--mode fix|rebase|backport] | qa <pr> | merge-review <pr>
+                                          the exact Agent prompt for a dispatch (see prompts.py)
+  gate.py labels ensure [cr:CR-NNN <title>]
+                                          create the factory's labels in all three repos
+  gate.py setup [check | limits | phone <token> | phone test | watcher]
+                                          human-only: this machine's one-off setup (/factory:setup)
+  gate.py decide list | ok [id|ref] | hold [id|ref] [why]
+                                          your go-aheads (ok/hold are human-only; see decide.py)
   gate.py limits setup | show | check [--task <ref>] | statusline | pause <why> | resume
                                           Claude usage limits: read live, pause before them (see limits.py)
   gate.py ci wait <repo> <pr> | fix-format <repo> <pr>
@@ -130,73 +140,93 @@ EXPLORATIONS = DOCS / "explorations"
 SNAP = ROOT / ".factory" / "snapshots"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 # ---------------------------------------------------------------- autonomy (build phase only)
-# Planning phases always need a human approval and merges always need a human: those are
-# not settings. Autonomy only shapes what happens *inside* the build phase.
+# The mode is the go-ahead. manual: you start each step. assisted: the factory runs the steps and asks for your
+# OK before it starts a task and before it merges. autonomous: it gives its own OK (merging only what passes the
+# merge rules and the independent merge review). Phase approvals, prod deploys, merges of sensitive paths and
+# lifting a pause are always yours, in every mode; they are not settings.
+MODES = ("manual", "assisted", "autonomous")
 AUTONOMY_KEYS = {
     # key: (type, min, max, description)
     "auto_qa": (bool, None, None, "run the QA reviewer automatically on every PR a developer opens"),
-    "max_fix_rounds": (int, 0, 3, "automatic developer-fix -> QA re-check rounds when QA requests changes"),
-    "confirm_dispatch": (bool, None, None, "ask for 'go' before `next` / `story` start developers"),
-    "auto_continue": (bool, None, None, "after a task's chain ends, start the next ready task automatically"),
-    "max_tasks_per_run": (int, 1, 10, "cap on tasks one /factory:build run may start (auto_continue)"),
+    "max_fix_rounds": (int, 0, 3, "automatic developer-fix -> QA re-check rounds when QA or CI finds problems"),
+    "max_tasks_per_run": (int, 1, 10, "cap on tasks one /factory:build run may start (autonomous: continue)"),
     "max_parallel": (int, 1, 5, "developers running at the same time"),
     "pause_at_5h_pct": (int, 50, 100, "start no new work once the 5-hour Claude usage window is this % used"),
     "weekly_reserve_pct": (int, 0, 50, "% of the weekly Claude usage limit always kept for you"),
-    "watcher": (str, ("off", "suggest", "start"), None,
-                "what the always-on watcher does with ready tasks: off | suggest (Go/Skip on Telegram, you tap Go) | "
-                "start (starts /factory:build runs by itself)"),
-    "auto_merge": (str, ("off", "shadow", "low", "normal"), None,
-                   "merge after an independent review: off | shadow (say would merge/hold, you merge) | "
-                   "low (small tests/docs/front-end-only PRs) | normal (anything outside the sensitive paths)"),
+    "watcher": (bool, None, None, "the always-on watcher offers ready tasks (assisted: asks your OK) or starts "
+                                  "them (autonomous); off: it only watches and alerts"),
+    "merge": (bool, None, None, "autonomous only: merge PRs that pass the merge rules; off = autonomous, but "
+                                "every merge asks your OK"),
 }
 BUDGET_DEFAULTS = {"pause_at_5h_pct": 90, "weekly_reserve_pct": 10}
 AUTONOMY_PRESETS = {
-    "manual":    {"auto_qa": False, "max_fix_rounds": 0, "confirm_dispatch": True,
-                  "auto_continue": False, "max_tasks_per_run": 1, "max_parallel": 1},
-    "assisted":  {"auto_qa": True, "max_fix_rounds": 1, "confirm_dispatch": True,
-                  "auto_continue": False, "max_tasks_per_run": 3, "max_parallel": 3},
-    "autopilot": {"auto_qa": True, "max_fix_rounds": 2, "confirm_dispatch": False,
-                  "auto_continue": True, "max_tasks_per_run": 5, "max_parallel": 3},
+    "manual":     {"auto_qa": False, "max_fix_rounds": 0, "max_tasks_per_run": 1, "max_parallel": 1,
+                   "watcher": False, "merge": False},
+    "assisted":   {"auto_qa": True, "max_fix_rounds": 1, "max_tasks_per_run": 3, "max_parallel": 3,
+                   "watcher": True, "merge": False},
+    "autonomous": {"auto_qa": True, "max_fix_rounds": 2, "max_tasks_per_run": 5, "max_parallel": 3,
+                   "watcher": True, "merge": True},
 }
-for _p in AUTONOMY_PRESETS.values():  # usage limits are the same whatever the preset
-    _p.update(BUDGET_DEFAULTS)
 for _p in AUTONOMY_PRESETS.values():
-    _p["watcher"] = "off"
-# The two watcher presets: the build behaviour of assisted / autopilot, plus the watcher.
-AUTONOMY_PRESETS["suggest"] = dict(AUTONOMY_PRESETS["assisted"], watcher="suggest")
-AUTONOMY_PRESETS["autonomous"] = dict(AUTONOMY_PRESETS["autopilot"], watcher="start")
-PRESET_ALIASES = {"autonomy-suggest": "suggest", "suggest-only": "suggest", "autonomy": "autonomous"}
-for _p in AUTONOMY_PRESETS.values():  # no preset merges or runs the merge review: turn it on yourself with
-    _p["auto_merge"] = "off"          # `set auto_merge shadow` (then low/normal once shadow mode has earned it)
+    _p.update(BUDGET_DEFAULTS)
+# Older config.json files: read once as the nearest mode, with a warning to pick one.
+OLD_PRESETS = {"autopilot": ("autonomous", {"watcher": False}), "suggest": ("assisted", {}),
+               "autonomy-suggest": ("assisted", {}), "suggest-only": ("assisted", {}), "autonomy": ("autonomous", {})}
+OLD_KEYS = ("confirm_dispatch", "auto_continue", "auto_merge")
 NEVER_AUTONOMOUS = {"auto_approve", "planning", "requirements", "architecture",
-                    "design", "test_plan", "test-plan", "approve", "merge", "deploy_prod", "prod"}
+                    "design", "test_plan", "test-plan", "approve", "deploy_prod", "prod"}
 DEFAULT_AUTONOMY = {"preset": "assisted"}
 
 
+def derive(eff: dict) -> dict:
+    """The behaviour the mode implies (not settable): who gives the OK, and what the watcher does."""
+    ask = eff["preset"] != "autonomous"
+    eff["ask"] = ask                                    # assisted/manual: your OK; autonomous: the factory's
+    eff["confirm_dispatch"] = ask                       # a /factory:build next|story typed in a session asks "go?"
+    eff["auto_continue"] = not ask                      # autonomous: the run goes on to the next ready task
+    eff["watch_action"] = ("off" if eff["preset"] == "manual" or not eff["watcher"]
+                           else "suggest" if ask else "start")
+    eff["merge"] = bool(eff["merge"]) and not ask      # merging by itself exists only in autonomous
+    return eff
+
+
 def effective_autonomy(cfg: dict) -> tuple[dict, list[str]]:
-    """Return (settings, warnings) from cfg['autonomy']: preset defaults + validated overrides."""
-    raw = cfg.get("autonomy") or dict(DEFAULT_AUTONOMY)
+    """Return (settings, warnings) from cfg['autonomy']: mode defaults + validated overrides + derived values."""
+    raw = dict(cfg.get("autonomy") or DEFAULT_AUTONOMY)
     warnings: list[str] = []
-    preset = PRESET_ALIASES.get(raw.get("preset", DEFAULT_AUTONOMY["preset"]), raw.get("preset", DEFAULT_AUTONOMY["preset"]))
+    preset = str(raw.get("preset", DEFAULT_AUTONOMY["preset"])).lower()
+    extra: dict = {}
+    if preset in OLD_PRESETS:
+        new, extra = OLD_PRESETS[preset]
+        warnings.append(f"preset '{preset}' no longer exists; read as '{new}'"
+                        + (" with the watcher off" if extra.get("watcher") is False else "")
+                        + f". Pick a mode: /factory:autonomy {new}")
+        preset = new
     if preset not in AUTONOMY_PRESETS:
-        warnings.append(f"unknown preset '{preset}', using 'assisted'")
+        warnings.append(f"unknown mode '{preset}', using 'assisted'")
         preset = "assisted"
     eff = dict(AUTONOMY_PRESETS[preset], preset=preset)
+    eff.update(extra)
     for k, v in raw.items():
         if k == "preset":
             continue
         if k in NEVER_AUTONOMOUS or k.replace("-", "_") in NEVER_AUTONOMOUS:
             warnings.append(f"'{k}' ignored: planning approvals and prod deploys always need you")
             continue
+        if k in OLD_KEYS:
+            if k == "auto_merge" and preset == "autonomous" and v in ("off", "shadow"):
+                eff["merge"] = False
+                warnings.append(f"'auto_merge: {v}' read as 'merge off' (shadow mode no longer exists)")
+            else:
+                warnings.append(f"'{k}' no longer exists: the mode decides it (ignored)")
+            continue
+        if k == "watcher" and isinstance(v, str):  # older values: off | suggest | start
+            v = v != "off"
         if k not in AUTONOMY_KEYS:
             warnings.append(f"unknown autonomy key '{k}' ignored")
             continue
         typ, lo, hi, _ = AUTONOMY_KEYS[k]
-        if typ is str:
-            if v not in lo:
-                warnings.append(f"'{k}' must be one of {'/'.join(lo)}; kept {eff[k]}")
-                continue
-        elif typ is bool:
+        if typ is bool:
             if not isinstance(v, bool):
                 warnings.append(f"'{k}' must be true/false; kept {eff[k]}")
                 continue
@@ -208,24 +238,28 @@ def effective_autonomy(cfg: dict) -> tuple[dict, list[str]]:
                 warnings.append(f"'{k}'={v} clamped to {min(max(v, lo), hi)} (allowed {lo}-{hi})")
                 v = min(max(v, lo), hi)
         eff[k] = v
-    return eff, warnings
+    return derive(eff), warnings
 
 
 def autonomy_summary(eff: dict) -> str:
-    bits = [f"auto QA {'on' if eff['auto_qa'] else 'off'}"]
-    if eff["auto_qa"]:
-        bits.append(f"{eff['max_fix_rounds']} auto-fix round(s)")
-    bits.append("asks before starting" if eff["confirm_dispatch"] else "starts without asking")
-    if eff["auto_continue"]:
-        bits.append(f"continues to next ready task (max {eff['max_tasks_per_run']} per run)")
-    bits.append(f"max {eff['max_parallel']} in parallel")
-    bits.append({"off": "you start every run", "suggest": "the watcher suggests ready tasks on Telegram (you tap Go)",
-                 "start": "the watcher starts runs by itself"}[eff["watcher"]])
-    bits.append({"off": "no auto-merge", "shadow": "auto-merge in shadow mode (says would merge/hold)",
-                 "low": "auto-merges small low-risk PRs", "normal": "auto-merges PRs outside the sensitive paths"}
-                [eff["auto_merge"]])
+    p = eff["preset"]
+    if p == "manual":
+        bits = ["you start every step: build, then `/factory:qa pr`, fixes and the merge on GitHub"]
+        if eff["auto_qa"]:
+            bits = ["you start every task; QA runs automatically on its PR; you merge on GitHub"]
+    else:
+        bits = [f"{'QA runs automatically, ' + str(eff['max_fix_rounds']) + ' auto-fix round(s)' if eff['auto_qa'] else 'no auto QA'}"]
+        if p == "assisted":
+            bits.append("asks for your OK before starting a task and before merging (phone OK/Hold or /factory:ok)")
+        else:
+            bits.append(f"starts ready tasks and goes on to the next (max {eff['max_tasks_per_run']} per run)")
+            bits.append("merges PRs that pass the merge rules and the merge review" if eff["merge"]
+                        else "asks for your OK before every merge (merge off)")
+        bits.append(f"max {eff['max_parallel']} in parallel")
+    bits.append({"off": "the watcher only watches and alerts", "suggest": "the watcher offers ready tasks for your OK",
+                 "start": "the watcher starts runs by itself"}[eff["watch_action"]])
     bits.append(f"pauses at {eff['pause_at_5h_pct']}% of the 5-hour window and keeps {eff['weekly_reserve_pct']}% of the week for you")
-    return f"{eff['preset']}: " + ", ".join(bits) + ". Planning approvals, prod releases and sensitive-path merges always need you."
+    return f"{p}: " + "; ".join(bits) + ". Phase approvals, prod releases and merges of sensitive paths always need you."
 
 
 def parse_value(key: str, text: str):
@@ -266,20 +300,29 @@ def cmd_autonomy(args: list[str]) -> None:
             print("AUTONOMY RESUMED: " + (f"lifted {' and '.join(lifted)}." if lifted else "nothing was paused.")
                   + " The usage limits are still checked live before each task.")
         return
+    if sub in MODES or sub in OLD_PRESETS:  # `/factory:autonomy autonomous` = `preset autonomous`
+        args = ["preset", sub] + args[1:]
+        sub = "preset"
     if sub == "preset":
         name = (args[1] if len(args) > 1 else "").lower()
-        name = PRESET_ALIASES.get(name, name)
-        if name not in AUTONOMY_PRESETS:
-            print(f"AUTONOMY: unknown preset '{name}'. Choose: {', '.join(AUTONOMY_PRESETS)}")
+        if name in OLD_PRESETS:
+            print(f"AUTONOMY: '{name}' no longer exists. The modes are {', '.join(MODES)}"
+                  f" (closest: {OLD_PRESETS[name][0]}" + (" + `set watcher off`" if OLD_PRESETS[name][1] else "") + ").")
             return
-        cfg["autonomy"] = {"preset": name}  # a preset resets individual overrides
+        if name not in AUTONOMY_PRESETS:
+            print(f"AUTONOMY: unknown mode '{name}'. Choose: {', '.join(MODES)}")
+            return
+        cfg["autonomy"] = {"preset": name}  # a mode resets individual overrides
         CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        print(f"AUTONOMY SET: preset '{name}' (individual overrides cleared).")
+        print(f"AUTONOMY SET: mode '{name}' (individual overrides cleared).")
+        if name == "autonomous":
+            print("NOTE: autonomous merges PRs that pass the merge rules and the independent merge review; merges "
+                  "of sensitive paths still come to you. `/factory:autonomy set merge off` keeps every merge yours.")
     elif sub == "set":
         if len(args) < 3 or args[1] not in AUTONOMY_KEYS:
             if len(args) > 1 and (args[1] in NEVER_AUTONOMOUS or args[1].replace("-", "_") in NEVER_AUTONOMOUS):
                 print(f"AUTONOMY: '{args[1]}' can't be automated: planning approvals and prod "
-                      "deploys always need you (merges: see auto_merge).")
+                      "deploys always need you.")
                 return
             print("AUTONOMY: usage: set <key> <value>. Keys: " + ", ".join(AUTONOMY_KEYS))
             return
@@ -296,19 +339,19 @@ def cmd_autonomy(args: list[str]) -> None:
         CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         print(f"AUTONOMY SET: {args[1]} = {json.dumps(value)}")
     elif sub != "show":
-        print("AUTONOMY: usage: show | preset <manual|assisted|autopilot|suggest|autonomous> | set <key> <value> "
-              "| pause [reason] | resume")
+        print("AUTONOMY: usage: show | manual | assisted | autonomous | set <key> <value> | pause [reason] | resume")
         return
     eff, warnings = effective_autonomy(json.loads(CONFIG.read_text(encoding="utf-8")))
     print("AUTONOMY " + autonomy_summary(eff))
-    if sub in ("preset", "set") and eff["watcher"] != "off":  # suggest/start need the watcher: make sure it runs
+    if sub in ("preset", "set") and eff["watch_action"] != "off":  # offering/starting work needs the watcher
         try:
             import watch
             print(watch.ensure_running())
         except Exception as e:
             print(f"WATCHER: couldn't check or start it ({e}); start it with `gate watch`.")
     if "--brief" in args:  # for skills: one line of values, no descriptions
-        print("  " + " ".join(f"{k}={json.dumps(eff[k])}" for k in AUTONOMY_KEYS))
+        print("  " + " ".join(f"{k}={json.dumps(eff[k])}" for k in (*AUTONOMY_KEYS, "ask", "confirm_dispatch",
+                                                                       "auto_continue", "watch_action")))
         for w in warnings:
             print(f"  WARNING: {w}")
         return
@@ -639,11 +682,11 @@ def exp_next(eid: str, state: dict) -> str:
         return f"{eid}: FINDINGS.md was edited after approval: review it, then /factory:approve {eid} approach"
     if p in ("not-started", "draft"):
         return (f"{eid}: build the PoC with /factory:explore {eid} poc, try the demo, then "
-                f"/factory:approve {eid} poc (or /factory:explore reject {eid} <why>)")
+                f"/factory:approve {eid} poc (or /factory:explore {eid} reject <why>)")
     if p in ("changed", "stale"):
         return f"{eid}: the PoC docs are {p}: review POC-REPORT.md, then /factory:approve {eid} poc"
-    return (f"{eid}: approach and PoC approved: /factory:explore promote {eid} "
-            f"(or /factory:explore reject {eid} <why>)")
+    return (f"{eid}: approach and PoC approved: /factory:explore {eid} promote "
+            f"(or /factory:explore {eid} reject <why>)")
 
 
 def slugify(title: str, default: str) -> str:
@@ -813,6 +856,8 @@ def cmd_explore(args: list[str]) -> None:
         # `!` injection of /factory:explore: runs before the model, so it is the human's path to
         # `reject`. The hook refuses `explore pre` and `explore reject` from the model.
         words = " ".join(args[1:]).split()
+        if len(words) >= 2 and norm_exp(words[0]) and words[1].lower() in ("reject", "promote"):
+            words = [words[1], words[0], *words[2:]]  # id first (`EXP-001 reject <why>`) = `reject EXP-001 <why>`
         ids = [norm_exp(w) for w in words if norm_exp(w)]
         if words and words[0].lower() == "reject":
             explore_reject(state, words[1:])
@@ -1075,6 +1120,159 @@ def cmd_check(phase: str, scope, soft: bool) -> None:
         print(f"SCOPE: main baseline. Write ONLY in: {rel(phase_dir(phase, MAIN, state))}/")
     if s == "approved":
         print("Note: already approved; any edit marks it 'changed' and blocks what depends on it.")
+
+
+# ---------------------------------------------------------------- context: one injection per role skill
+
+ROLE_PHASE = {"po": "requirements", "architect": "architecture", "design": "design", "plan": "planning",
+              "qa": "test-plan", "devops": "architecture"}
+PR_REF = re.compile(r"^((api|web)#\d+|[\w.-]+/[\w.-]+#\d+)$", re.I)
+
+
+def instructions(name: str, **subs) -> str:
+    text = (PLUGIN_ROOT / "templates" / "instructions" / f"{name}.md").read_text(encoding="utf-8")
+    for k, v in subs.items():
+        text = text.replace("{" + k + "}", str(v))
+    return text.rstrip()
+
+
+def cmd_context(role: str, words: list[str]) -> None:
+    """Everything a role skill needs before it starts, in short form, plus only the shared instructions
+    that apply to this run (review mode, change-request mode). Replaces the separate check/config/status
+    injections and the copies of the shared instructions in each skill."""
+    if role not in ROLE_PHASE:
+        print(f"Usage: gate context <{'|'.join(ROLE_PHASE)}> [input words…]")
+        return
+    words = [w for w in " ".join(words).split() if w]
+    lower = [w.lower() for w in words]
+    phase = ROLE_PHASE[role]
+    if role == "qa":
+        if lower[:1] == ["pr"] or (lower[:1] == ["review"] and len(words) > 1 and PR_REF.match(words[1])):
+            if lower[0] == "review":
+                print("NOTE: `/factory:qa review <pr>` is now `/factory:qa pr <pr>` (the old form still works).")
+            print(f"QA MODE: pr {words[1] if len(words) > 1 else '(missing PR ref)'}")
+            print("== Config")
+            cmd_config(brief=True)
+            return
+        if lower[:1] == ["manual"]:
+            print("QA MODE: manual (your own checks; no gate)")
+            return
+        if "review-plan" in lower:
+            print("NOTE: `/factory:qa review-plan` is now `/factory:qa review`.")
+        print("QA MODE: " + ("review (the test plan, after upstream changes)" if {"review", "review-plan"} & set(lower)
+                             else "plan (write the test plan)"))
+    if role == "devops" and lower[:1] not in (["plan"], []):
+        print(f"DEVOPS MODE: {lower[0]} (no phase gate)")
+        print("== Config")
+        cmd_config(brief=True)
+        return
+    scope_word = next((w.upper() for w in words if re.fullmatch(r"(?i)CR-\d+", w)), None)
+    scope = norm_scope(scope_word) if scope_word else MAIN
+    print("== Gate")
+    try:
+        cmd_check(phase, scope, soft=True)
+    except SystemExit:
+        pass
+    print("== Config")
+    cmd_config(brief=True)
+    if role in ("plan", "qa"):
+        print("== Estimation history (this product)")
+        try:
+            import timelog
+            timelog.cmd(["calibration"])
+        except Exception as e:  # never blank the rest
+            print(f"CALIBRATION UNAVAILABLE: {e}")
+    state = load()
+    try:
+        st = status_of(phase, scope, state) if state else None
+    except Exception:
+        st = None
+    cr = scope is not MAIN
+    approve_cmd = f"/factory:approve {scope + ' ' if cr else ''}{phase}"
+    subs = dict(plugin=PLUGIN_ROOT.as_posix(), phase=phase, scope=scope if cr else "main",
+                scope_flag=f" --scope {scope}" if cr else "", approve_cmd=approve_cmd)
+    print("== Instructions for this run")
+    print(instructions("role-common", **subs))
+    if cr:
+        print()
+        print(instructions("change-request", **subs))
+    if {"review", "review-plan"} & set(lower) or st == "stale":
+        print()
+        if st == "stale" and "review" not in lower:
+            print(f"(Review mode because '{phase}' is stale.)")
+        print(instructions("review-mode", **subs))
+
+
+# ---------------------------------------------------------------- labels and machine setup
+
+LABELS = [  # (name, colour, description): every label the factory uses, created in all three repos
+    ("factory:epic", "5319e7", "Epic created by the PO"), ("factory:story", "1d76db", "User story created by the PO"),
+    ("factory:task", "0e8a16", "Implementation task created in planning"), ("be", "c5def5", "Backend task (.NET)"),
+    ("fe", "fef2c0", "Frontend task (React)"), ("priority:must", "b60205", "MoSCoW must"),
+    ("priority:should", "d93f0b", "MoSCoW should"), ("priority:could", "fbca04", "MoSCoW could"),
+    ("factory:blocked", "000000", "Agent stopped: needs a human or an upstream fix"),
+    ("qa:passed", "0e8a16", "QA reviewer passed the PR"), ("qa:changes-requested", "d93f0b", "QA reviewer requested changes"),
+    ("bug", "d73a4a", "Bug fix task (from /factory:bug)"), ("severity:critical", "b60205", "Bug: data loss, security, prod down"),
+    ("severity:high", "d93f0b", "Bug: core journey broken, no workaround"), ("severity:medium", "fbca04", "Bug: workaround exists"),
+    ("severity:low", "c5def5", "Bug: cosmetic / edge case"), ("hotfix", "b60205", "Production hotfix"),
+    ("hold", "e99695", "Don't merge: the factory won't merge or offer it"),
+]
+
+
+def cmd_labels(args: list[str]) -> None:
+    """gate labels ensure [cr:CR-NNN <title…>]: create the factory's labels (or one CR label) in all three repos."""
+    if not args or args[0] != "ensure":
+        print("Usage: gate labels ensure [cr:CR-NNN <title…>]")
+        return
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    repos = sorted({r["github"] for k, r in cfg.get("repos", {}).items() if k in ("product", "api", "web")})
+    if any("OWNER/" in r for r in repos):
+        print("LABELS: skipped, config.json still has placeholder repo names (fix them via /factory:init).")
+        return
+    wanted = LABELS
+    if len(args) > 1 and args[1].lower().startswith("cr:"):
+        wanted = [(args[1], "7057ff", " ".join(args[2:])[:90] or args[1])]
+    done = failed = 0
+    for repo in repos:
+        for name, colour, desc in wanted:
+            cmd = ["label", "create", name, "--repo", repo, "--color", colour, "--description", desc, "--force"]
+            if os.environ.get("FACTORY_GH_FIXTURE"):
+                with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:
+                    f.write(" ".join(cmd) + "\n")
+                done += 1
+                continue
+            p = subprocess.run(["gh", *cmd], capture_output=True, text=True)
+            done, failed = (done + 1, failed) if p.returncode == 0 else (done, failed + 1)
+    print(f"LABELS: {done} created or updated in {', '.join(repos)}" + (f"; {failed} failed (check `gh auth status`)" if failed else ""))
+
+
+def cmd_setup(args: list[str]) -> None:
+    """Human-only (/factory:setup): this machine's one-off setup. The hook keeps agents out of it."""
+    sub = args[0].lower() if args else "check"
+    if sub == "limits":
+        import limits
+        limits.cmd(["setup"])
+    elif sub == "phone":
+        import notify
+        notify.cmd(["test"] if args[1:2] == ["test"] else ["setup", args[1] if len(args) > 1 else ""])
+    elif sub == "watcher":
+        import watch
+        watch.cmd(["add"])
+        watch.cmd(["install"])
+    elif sub == "check":
+        import limits, notify, watch
+        print("SETUP CHECK")
+        r = limits.reading()
+        print("  limits:  " + ("reading usage" if r else "not set up: /factory:setup limits"))
+        print("  phone:   " + ("set up (`/factory:setup phone test` sends a test)" if notify.configured()
+                               else "not set up: /factory:setup phone <bot token>"))
+        reg = limits.read_json(watch.registry_path()).get("products", [])
+        here = str(ROOT.resolve()) in reg
+        pid = watch.running_pid()
+        print("  watcher: " + (f"running (pid {pid})" if pid else "not running") + ("; watching this product" if here
+              else "; this product isn't registered: /factory:setup watcher"))
+    else:
+        print("Usage: /factory:setup [check | limits | phone <bot token> | phone test | watcher]")
 
 
 def approval_record(phase: str, scope, state: dict) -> dict:
@@ -1363,6 +1561,18 @@ def main(argv: list[str]) -> None:
     elif cmd == "watch":  # the watcher: control loop between runs (see watch.py)
         import watch
         watch.cmd(argv[1:])
+    elif cmd == "prompt":  # the exact Agent prompt for a dev, QA or merge-review dispatch (see prompts.py)
+        import prompts
+        prompts.cmd(argv[1:])
+    elif cmd == "labels":
+        cmd_labels(pos)
+    elif cmd == "setup":  # human-only: limits, phone, watcher (the /factory:setup skill)
+        cmd_setup(pos)
+    elif cmd == "context":  # one injection per role skill: gate, config, the instructions that apply
+        cmd_context(pos[0] if pos else "", argv[2:])
+    elif cmd == "decide":  # your go-aheads: OK / Hold from the phone or VS Code (see decide.py)
+        import decide
+        decide.cmd(argv[1:])
     elif cmd == "limits":  # Claude usage limits: capture, check before work, pause (see limits.py)
         import limits
         limits.cmd(argv[1:])

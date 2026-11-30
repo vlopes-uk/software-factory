@@ -155,9 +155,43 @@ def read_json(p: Path) -> dict:
 
 def write_json(p: Path, data: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     os.replace(tmp, p)
+
+
+def update_json(p: Path, fn) -> dict:
+    """Read-modify-write under a lock file, so parallel writers (heartbeats, a pause tap, the watcher) never
+    lose each other's changes. `fn(data)` changes the dict in place. Returns the new content."""
+    import time
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lock = p.with_name(p.name + ".lock")
+    deadline = time.monotonic() + 10
+    fd = None
+    while fd is None:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:  # a writer that died leaves its lock: take it over after 30 seconds
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{lock.name} is locked")
+            time.sleep(0.05)
+    try:
+        data = read_json(p)
+        fn(data)
+        write_json(p, data)
+        return data
+    finally:
+        os.close(fd)
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 def state_path() -> Path:
@@ -262,12 +296,11 @@ def task_hours(task: str | None, hours: str | None) -> float | None:
     import timelog
     full = timelog.norm_task(task)
     repo, num = full.rsplit("#", 1)
-    if os.environ.get("FACTORY_GH_FIXTURE"):
-        fx = json.loads(open(os.environ["FACTORY_GH_FIXTURE"], encoding="utf-8").read())
-        pool = {k.lower(): v for k, v in fx.get("issues", {}).items()}.get(repo, [])
-        body = next((i.get("body", "") for i in pool if str(i.get("number")) == num), "")
-    else:
-        body = tasks._gh_json(["issue", "view", num, "--repo", repo, "--json", "body"]).get("body", "")
+    import ghx
+    try:
+        body = ghx.issue(repo, int(num), "body").get("body", "")
+    except RuntimeError:
+        body = ""
     est = timelog.parse_estimates(body or "")
     return est["rev_agent"] if est["rev_agent"] is not None else est["est_agent"]
 
@@ -276,10 +309,9 @@ def task_hours(task: str | None, hours: str | None) -> float | None:
 
 def pause(reason: str, until: _dt.datetime | None) -> None:
     until = until or now_dt() + _dt.timedelta(hours=1)
-    st = read_json(state_path())
-    fresh = not st.get("paused")
-    st["paused"] = {"at": iso(now_dt()), "until": iso(until), "reason": reason, "kind": "limits"}
-    write_json(state_path(), st)
+    fresh = not read_json(state_path()).get("paused")
+    update_json(state_path(), lambda st: st.__setitem__(
+        "paused", {"at": iso(now_dt()), "until": iso(until), "reason": reason, "kind": "limits"}))
     if fresh:
         try:
             import notify
@@ -294,9 +326,7 @@ def active_pause() -> dict | None:
         return None
     until = parse_ts(st.get("until"))
     if until and until <= now_dt():
-        full = read_json(state_path())
-        full.pop("paused", None)
-        write_json(state_path(), full)
+        update_json(state_path(), lambda full: full.pop("paused", None))
         return None
     return st
 
@@ -312,17 +342,18 @@ def user_stop() -> dict | None:
 
 def user_pause(reason: str, until: _dt.datetime | None = None) -> None:
     """Record a pause the human asked for. No end time unless given: it lasts until they resume."""
-    full = read_json(state_path())
-    full["stopped"] = {"at": iso(now_dt()), "until": iso(until) if until else None, "reason": reason}
-    write_json(state_path(), full)
+    update_json(state_path(), lambda full: full.__setitem__(
+        "stopped", {"at": iso(now_dt()), "until": iso(until) if until else None, "reason": reason}))
 
 
 def resume_all() -> list[str]:
     """Lift every pause (the human's and a usage-limits one). Returns what was lifted.
     Safe: if the limits really are reached, the next `limits check` pauses again from the live reading."""
-    full = read_json(state_path())
-    lifted = [n for k, n in (("stopped", "your pause"), ("paused", "the usage-limits pause")) if full.pop(k, None)]
-    write_json(state_path(), full)
+    lifted = []
+
+    def lift(full):
+        lifted.extend(n for k, n in (("stopped", "your pause"), ("paused", "the usage-limits pause")) if full.pop(k, None))
+    update_json(state_path(), lift)
     return lifted
 
 
@@ -455,9 +486,7 @@ def cmd(args: list[str]) -> None:
             st = active_pause() or {}
             print(f"LIMITS PAUSED: {reason}; until {hhmm(parse_ts(st.get('until')))}.")
         elif sub == "resume":
-            full = read_json(state_path())
-            full.pop("paused", None)
-            write_json(state_path(), full)
+            update_json(state_path(), lambda full: full.pop("paused", None))
             print("LIMITS: usage-limits pause cleared.")
         elif sub == "statusline":
             then = args[args.index("--then") + 1:] if "--then" in args else []

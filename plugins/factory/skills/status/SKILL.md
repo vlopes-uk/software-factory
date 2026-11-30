@@ -1,6 +1,6 @@
 ---
 name: status
-description: Show the factory's phase gates, what is approved, changed or stale, time spent vs estimates (remaining, forecast, deviations), and the next step.
+description: Show what's waiting for you, the factory's phase gates (approved, changed, stale), the mode and pauses, time spent vs estimates (remaining, forecast, deviations), and the next step.
 disable-model-invocation: true
 model: sonnet
 allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue list *) Bash(gh pr list *)
@@ -12,7 +12,13 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(gh issue l
 
 !`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" tasks sync --apply`
 
-A story closes when every task that implements it is closed, which happens when you merge its PR. An epic closes when all its stories are closed. If new open work later points at a closed story or epic (for example a change-request task), it is reopened. **If the sync output above contains `SYNC APPLIED` or `SYNC FAILED` lines, the first line of your reply must report them**, for example "Closed on GitHub: story S-02 (all tasks done), epic E-01." Say nothing about the sync when it's up to date or unavailable.
+If the sync output contains `SYNC APPLIED` or `SYNC FAILED` lines, the **first line of your reply** reports them (for example "Closed on GitHub: story S-02, epic E-01."). Otherwise say nothing about it.
+
+## Waiting for you
+
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" decide list`
+
+If questions are open (`DECIDE OPEN:` lines), list them right after the sync line, one per line, with how to answer: OK / Hold on the phone, or `/factory:ok <ref>` / `/factory:hold <ref>`. Say nothing when nothing is waiting.
 
 ## Phase gates
 
