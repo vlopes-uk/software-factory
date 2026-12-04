@@ -99,7 +99,8 @@ TRIAGE_SENSITIVE = re.compile(
     r"(^|/)(contracts/|openapi\.ya?ml$|Migrations/|.*ModelSnapshot\.cs$|Program\.cs$|[^/]*[Aa]uth[^/]*(/|$)|"
     r"\.github/|infra/|.*\.bicep$|.*\.csproj$|Directory\.(Packages|Build)\.props$|package(-lock)?\.json$|"
     r"pnpm-lock\.yaml$|yarn\.lock$|appsettings[^/]*\.json$|\.env[^/]*$|vite\.config\.|src/mocks/|"
-    r"CLAUDE\.md$|\.factory/|docs/factory/)")
+    r"CLAUDE\.md$|\.factory/|docs/factory/|Middleware/|Validation/|\.gitignore$|\.gitattributes$|"
+    r"packages\.lock\.json$)")
 # Files that carry no product behaviour on their own.
 TRIAGE_DOCS_TESTS = re.compile(
     r"(\.md$|(^|/)docs?/|(^|/)tests?/|\.Tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/|"

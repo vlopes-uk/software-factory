@@ -147,13 +147,14 @@ def test_your_ok_uses_the_same_rules_and_the_first_answer_wins():
 def test_hold_reasons():
     cases = [
         (dict(files=[{"path": "src/Data/Migrations/0002_x.cs"}]), "sensitive: src/Data/Migrations/0002_x.cs"),
-        (dict(files=[{"path": "src/Api/Api.csproj"}]), "sensitive: src/Api/Api.csproj"),
+        (dict(files=[{"path": ".github/workflows/ci.yml"}]), "sensitive: .github/workflows/ci.yml"),
+        (dict(files=[{"path": "src/Api/Auth/Handler.cs"}]), "sensitive: src/Api/Auth/Handler.cs"),
         (dict(labels=[{"name": "qa:passed"}, {"name": "hold"}]), "has the `hold` label"),
         (dict(labels=[]), "QA hasn't passed this commit"),
         (dict(reviews=[{"body": "## QA verdict: PASSED\nReviewed commit: 0000000aaaa"}]), "QA hasn't passed this commit"),
         (dict(mergeable="CONFLICTING"), "conflicts with main"),
         (dict(baseRefName="hotfix/v1.2.3"), "base is hotfix/v1.2.3"),
-        (dict(additions=600), "changed lines (limit 400)"),
+        (dict(additions=1600), "changed code lines (limit 1500"),
         (dict(isDraft=True), "PR is a draft"),
     ]
     for kw, want in cases:
@@ -219,6 +220,67 @@ def rebase_setup(conflict_code):
     fx.write_text(json.dumps({"gh": {VIEW_KEY: view(mergeable="CONFLICTING", headRefOid=old)}}))
     env = dict(env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     return tmp, env, origin, clone, old
+
+
+NEW_MIGRATION = ("diff --git a/src/Data/Migrations/20261204_AddNotes.cs b/src/Data/Migrations/20261204_AddNotes.cs\n"
+                 "new file mode 100644\n+++ b/src/Data/Migrations/20261204_AddNotes.cs\n"
+                 "+    protected override void Up(MigrationBuilder b)\n+        b.CreateTable(name: \"Notes\");\n"
+                 "+    protected override void Down(MigrationBuilder b)\n+        b.DropTable(name: \"Notes\");\n"
+                 "diff --git a/src/Data/Migrations/AppDbContextModelSnapshot.cs b/src/Data/Migrations/AppDbContextModelSnapshot.cs\n"
+                 "+            b.Entity(\"Notes\");\n")
+MIG_FILES = [{"path": "src/Data/Migrations/20261204_AddNotes.cs"},
+             {"path": "src/Data/Migrations/AppDbContextModelSnapshot.cs"}]
+
+
+def try_merge(kw, autonomy=None, diff=None):
+    g = base_gh(**kw)
+    if diff is not None:
+        g[DIFF] = diff
+    tmp, env = repo(g, autonomy or {"preset": "autonomous"})
+    review(tmp, env)
+    return gate(tmp, env, "merge", "api", "31"), tmp
+
+
+def test_relaxed_rules_merge_reviewable_and_large_prs():
+    big_tests = [{"path": "src/Features/Notes/Create.cs", "additions": 380, "deletions": 0},
+                 {"path": "tests/Api.Tests/Notes/CreateTests.cs", "additions": 2100, "deletions": 0},
+                 {"path": "web/package-lock.json", "additions": 900, "deletions": 50}]
+    ok = [
+        dict(files=[{"path": "src/Api/Api.csproj"}, {"path": "src/Api/Program.cs"}]),      # reviewable
+        dict(files=[{"path": "tests/Api.IntegrationTests/Auth/AuthorizationTests.cs"}]),   # test of a HARD area
+        dict(files=[{"path": "src/Features/Notes/Validation/CreateValidator.cs"}, {"path": ".gitignore"}]),
+        dict(files=big_tests, additions=2480, deletions=50),                               # 380 code lines
+        dict(files=[{"path": "src/Features/Notes/Create.cs", "additions": 1200, "deletions": 100}],
+             additions=1200, deletions=100),                                               # large: stricter review
+    ]
+    for kw in ok:
+        out, tmp = try_merge(kw)
+        assert out.startswith("MERGED"), (kw, out)
+    out, tmp = try_merge(dict(files=MIG_FILES), diff=NEW_MIGRATION)                        # additive migration
+    assert out.startswith("MERGED"), out
+    assert "stricter review" in Path(tmp, "fx.json.calls").read_text(), "the PR comment says why"
+    holds = [
+        (dict(files=MIG_FILES), NEW_MIGRATION.replace("b.CreateTable(name", "b.DropColumn(name"), "migration that drops"),
+        (dict(files=MIG_FILES), NEW_MIGRATION.replace("new file mode 100644\n", ""), "migration that drops"),  # edited
+        (dict(files=MIG_FILES), "diff --git a/x b/x\n", "sensitive: src/Data/Migrations/"),     # not in the diff: unproven
+        (dict(files=[{"path": "src/Api/appsettings.Production.json"}]), None, "sensitive: src/Api/appsettings.Production.json"),
+        (dict(files=[{"path": "src/Features/Notes/Create.cs", "additions": 1501, "deletions": 0}], additions=1501),
+         None, "1501 changed code lines (limit 1500"),
+    ]
+    for kw, diff, want in holds:
+        out, _ = try_merge(kw, diff=diff)
+        assert out.startswith("MERGE HOLD") and want in out, (kw, out)
+
+
+def test_strict_rules_when_relaxed_is_off():
+    strict = {"preset": "autonomous", "merge_relaxed": False}
+    for kw, want in [(dict(files=[{"path": "src/Api/Api.csproj"}]), "sensitive: src/Api/Api.csproj"),
+                     (dict(additions=600), "605 changed lines (limit 400)"),
+                     (dict(files=[{"path": "tests/Api.Tests/Auth/AuthorizationTests.cs"}]), "sensitive: tests/")]:
+        out, _ = try_merge(kw, strict)
+        assert out.startswith("MERGE HOLD") and want in out, (kw, out)
+    tmp, env = repo(base_gh(), strict)
+    assert "(strict rules)" in gate(tmp, env, "autonomy", "show")
 
 
 def test_rebase_mechanical_carries_approval():

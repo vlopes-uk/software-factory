@@ -590,7 +590,7 @@ def test_autonomy_settings_and_protection():
         out = run(repo, "autonomy")[1]
         assert out.startswith("AUTONOMY assisted: QA runs automatically, 1 auto-fix round(s); asks for your OK before "
                               "starting a task and before merging"), out
-        assert "Phase approvals, prod releases and merges of sensitive paths always need you" in out
+        assert "Phase approvals, prod releases and merges of the always-yours paths (CI/infra, auth, contract, destructive migrations…) always need you" in out
         assert "Autonomy (build phase): assisted" in run(repo, "status")[1]
 
         out = run(repo, "autonomy", "autonomous")[1]

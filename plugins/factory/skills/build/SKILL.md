@@ -65,7 +65,7 @@ Follow the mode **exactly**: it's the human's decision. You never change it, nev
 
 **Dispatching an agent** (every stage below): run the `gate prompt …` command given, then call the Agent tool with `subagent_type` = its `AGENT:` line, `model` = its `MODEL:` line if there is one, and the prompt = everything after `PROMPT:`, verbatim. On `PROMPT BLOCKED: <reason>`, dispatch nothing: the chain ends as ⛔ Blocked with that reason.
 
-Separate tasks' chains can run in parallel, up to `max_parallel` developers at once.
+Separate tasks' chains can run in parallel, up to `max_parallel` developers at once. Developers keep coding in parallel, but each push that starts CI waits for a **CI slot** (`gate ci slot`): at most `max_ci_runs` CI runs across both repos (default 2; 1 for an hour after a load failure). `gate ci fix-format` and the automatic load re-run wait for a slot too. A `CI PENDING` that says the re-run waits for a slot is normal: run `ci wait` again.
 
 1. **Develop.** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" prompt dev <ref>` (add `--mode fix` for `fix`). Keep the returned PR number. If the developer reports `factory:blocked` or no PR, the chain ends with ⚠️ **Needs you**.
 2. **CI** (the full-suite gate; agents run only affected tests): `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" ci wait <owner/repo> <pr>`, with the Bash call at its maximum timeout (10 minutes). Act on its first line:
@@ -83,6 +83,7 @@ Separate tasks' chains can run in parallel, up to `max_parallel` developers at o
      - `REBASE: … re-run the merge review on git range-diff <range>`: CI (2), then this step (the merge review gets `--range <range>`).
      - `REBASE NEEDS DEV: <files>`: `… prompt dev <ref> --mode rebase` (`fix` stage timer, not a fix round), then CI (2), QA (3, a re-check), and this step. A second conflict in this run: ⚠️ Needs you.
    - **Merge review — only when the mode line shows `merge=true`** (autonomous, merging by itself): `gate time start <task> review`, then dispatch `… prompt merge-review <owner/repo>#<pr>` (add `--range <range>` after a rebase that asked for it), then `gate time stop <task> review --result <passed|changes> --tokens <N>` (passed = APPROVE). Never record a verdict yourself. In assisted mode, or with `merge=false`, skip it: the user's OK is the review.
+     - **HOLD gets one fix round** (once per PR per run, on top of `max_fix_rounds`): `… prompt dev <ref> --mode fix --extra "Merge review HOLD: <the reviewer's reasons>"`, then CI (2), QA (3, a re-check) and this step again, with a fresh merge review of the new commit. A second HOLD, or a HOLD whose reason is a split or a spec/contract question (not something the developer can change in this PR): don't fix, go on to `gate merge`, which reports it as ⚠️ Needs you.
    - **Then `… gate merge <owner/repo> <pr>`**. It decides by rule and sends the phone message itself:
      - `MERGED`: 🔀 **Merged**. `MERGE QUEUED`: 🔀 **Queued** (GitHub merges it once its required checks pass).
      - `MERGE ASK`: ❔ **Waiting for your OK** (on the phone, or `/factory:ok <owner/repo>#<pr>` in VS Code).

@@ -21,9 +21,20 @@ once, and fix formatting by script. Run through the gate wrapper:
         `FIX-FORMAT: pushed …`, `FIX-FORMAT: nothing to change`, `FIX-FORMAT: still failing …`
         (nothing pushed) or `FIX-FORMAT FAILED: …`.
 
+  bash scripts/gate ci slot [--max-wait 9m]
+        The CI slot limit: waits until fewer than `max_ci_runs` CI runs (default 2, set by you with
+        /factory:autonomy set max_ci_runs N) are queued or running across the api and web repos, then
+        reserves a slot for 3 minutes (the time GitHub takes to show the new run) and prints
+          CI SLOT FREE (<n>/<limit>)            push now
+          CI SLOT BUSY (<n>/<limit>, waited Nm) still full: run it again; after 4 BUSY answers, push anyway
+          CI SLOT UNKNOWN: <reason>             gh failed: push anyway
+        For an hour after a load failure the limit is 1 (`load_cooldown_min` in the ci config).
+        Developers run it right before the push that starts CI; fix-format and load re-runs use it too.
+
 <repo> is api | web | owner/repo. Test jobs are every check except wake-runner, deploy, smoke and
 close-preview jobs. Formatter commands can be overridden per repo kind in .factory/config.json:
-  "ci": {"format_fix": {"api": ["dotnet format -v q"]}, "format_check": {"api": ["..."]}}
+  "ci": {"format_fix": {"api": ["dotnet format -v q"]}, "format_check": {"api": ["..."]},
+         "slot_workflow": "ci.yml", "load_cooldown_min": 60}
 
 Testing: FACTORY_GH_FIXTURE=<json> with {"gh": {"<gh args joined by spaces>": <stdout or JSON, or
 {"seq": [responses used in turn, the last one repeating]}>}}; FACTORY_CI_POLL=<seconds between polls>.
@@ -106,6 +117,108 @@ def parse_duration(text: str | None, default: int) -> int:
     if not m:
         return default
     return int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, None: 60}[m.group(2)]
+
+
+# ---------------------------------------------------------------- CI slots
+
+ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
+RESERVE_S = 180
+
+
+def _slot_file(name: str) -> Path:
+    import limits
+    d = limits.home()
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"ci-{name}-{limits.product()}.json"
+
+
+def _read(name: str, default):
+    try:
+        return json.loads(_slot_file(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def note_load() -> None:
+    """A load failure was seen: the slot limit is 1 for the cool-down."""
+    try:
+        _slot_file("load").write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def slot_limit(cfg: dict | None = None) -> tuple[int, str]:
+    """(limit, why). max_ci_runs, or 1 during the cool-down after a load failure."""
+    cfg = cfg or config()
+    eff, _ = gate.effective_autonomy(cfg)
+    limit = int(eff.get("max_ci_runs", 2))
+    cool = int((cfg.get("ci") or {}).get("load_cooldown_min", 60)) * 60
+    last = float(_read("load", {}).get("at") or 0)
+    if limit > 1 and last and time.time() - last < cool:
+        return 1, f"load failure {round((time.time() - last) / 60)}m ago"
+    return limit, ""
+
+
+def active_runs(cfg: dict) -> int:
+    """CI runs queued or running in the api and web repos, plus slots reserved in the last 3 minutes."""
+    wf = (cfg.get("ci") or {}).get("slot_workflow", "ci.yml")
+    n = 0
+    for kind in ("api", "web"):
+        repo = (cfg.get("repos", {}).get(kind) or {}).get("github")
+        if not repo:
+            continue
+        runs = json.loads(gh(["run", "list", "--repo", repo, "--workflow", wf, "--limit", "30",
+                              "--json", "databaseId,status"]) or "[]")
+        n += sum(1 for r in runs if str(r.get("status", "")).lower() in ACTIVE)
+    now = time.time()
+    n += sum(1 for t in _read("slots", []) if now - float(t) < RESERVE_S)
+    return n
+
+
+def reserve() -> None:
+    now = time.time()
+    keep = [t for t in _read("slots", []) if now - float(t) < RESERVE_S] + [now]
+    try:
+        _slot_file("slots").write_text(json.dumps(keep), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def slot_free() -> bool:
+    """For the factory's own pushes and re-runs: True when a slot is free (and reserves it). Fails open."""
+    try:
+        cfg = config()
+        limit, _ = slot_limit(cfg)
+        if active_runs(cfg) < limit:
+            reserve()
+            return True
+        return False
+    except (RuntimeError, ValueError, KeyError, OSError):
+        return True
+
+
+def cmd_slot(max_wait: int) -> None:
+    cfg = config()
+    poll = int(os.environ.get("FACTORY_CI_POLL", "60"))
+    start = time.monotonic()
+    limit, why = slot_limit(cfg)
+    note = f"; limit {limit} because of a {why}" if why else ""
+    while True:
+        try:
+            n = active_runs(cfg)
+        except (RuntimeError, ValueError) as e:
+            print(f"CI SLOT UNKNOWN: {e}. Push anyway.")
+            return
+        if n < limit:
+            reserve()
+            print(f"CI SLOT FREE ({n}/{limit}{note}). Push now.")
+            return
+        waited = time.monotonic() - start
+        if waited + poll >= max_wait:
+            print(f"CI SLOT BUSY ({n}/{limit}, waited {round(waited / 60)}m{note}). Run the same command again; "
+                  "after 4 BUSY answers, push anyway.")
+            return
+        time.sleep(poll)
 
 
 # ---------------------------------------------------------------- classification
@@ -227,6 +340,8 @@ def _progress(repo: str, pr: int, line: str, run: str | None = None) -> None:
         verdict = word.split()[1] if len(word.split()) > 1 else word
         if verdict == "PENDING":
             return
+        if verdict in ("LOAD", "RERUN"):
+            note_load()
         icon = {"PASSED": "✅", "REAL": "❌", "LOAD": "🔁", "RERUN": "🔁", "FORMAT": "🧹", "NONE": "•"}.get(verdict, "•")
         notify.emit("ci", f"{icon} CI {verdict.lower()} on {repo.split('/')[-1]}#{pr}", url=f"https://github.com/{repo}/pull/{pr}")
         if verdict == "LOAD":
@@ -313,6 +428,13 @@ def _wait(repo_arg: str, pr: int, max_wait: int, holder: dict) -> None:
                 return
             time.sleep(poll)
             continue
+        if fresh and not slot_free():  # re-running into a full runner fails on load again: wait for a slot
+            if time.monotonic() - start + poll >= max_wait:
+                print(f"CI PENDING {sha} (load failure in {j['job']}; its re-run waits for a free CI slot). "
+                      "Run the same command again to keep waiting.")
+                return
+            time.sleep(poll)
+            continue
         if fresh:
             for rid in fresh:
                 try:
@@ -391,6 +513,9 @@ def cmd_fix_format(repo_arg: str, pr: int) -> None:
             return
         git(["add", "-A"], wt)
         git(["commit", "-q", "-m", "style: auto-format (factory)"], wt)
+        poll = int(os.environ.get("FACTORY_CI_POLL", "60"))
+        while not slot_free() and time.monotonic() - started + poll < budget:  # the push starts a CI run
+            time.sleep(poll)
         git(["push", "-q", "origin", f"HEAD:refs/heads/{branch}"], wt)
         sha = git(["rev-parse", "--short", "HEAD"], wt).strip()
         print(f"FIX-FORMAT: pushed {sha} to {branch} ({len(changed)} file(s)). CI runs again: "
@@ -406,6 +531,10 @@ def cmd(args: list[str]) -> None:
     sub = args[0].lower() if args else ""
     pos = [a for a in args[1:] if not a.startswith("--")]
     try:
+        if sub == "slot":
+            mw = args[args.index("--max-wait") + 1] if "--max-wait" in args and args.index("--max-wait") + 1 < len(args) else None
+            cmd_slot(parse_duration(mw, 540))
+            return
         if sub not in ("wait", "fix-format") or len(pos) < 2 or not pos[1].lstrip("#").isdigit():
             print(__doc__)
             sys.exit(2)
@@ -416,7 +545,7 @@ def cmd(args: list[str]) -> None:
         else:
             cmd_fix_format(repo, pr)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as e:
-        label = "CI UNAVAILABLE" if sub == "wait" else "FIX-FORMAT FAILED"
+        label = {"wait": "CI UNAVAILABLE", "slot": "CI SLOT UNKNOWN"}.get(sub, "FIX-FORMAT FAILED")
         print(f"{label}: {e}")
 
 

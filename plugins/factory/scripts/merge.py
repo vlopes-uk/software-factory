@@ -10,9 +10,20 @@
                        prints MERGED, MERGE QUEUED (GitHub merges once its required checks pass) or MERGE HOLD;
                        with `merge off` it asks you instead, like assisted
         Rules (the same for an auto-merge and for your OK): open, not a draft, base main; CI green on the head
-        commit; QA passed on that commit; not conflicting; no `hold` label; at most merge.max_lines (400) changed
-        lines; no sensitive path; no deleted or skipped tests; main not broken. An auto-merge also needs the
-        merge review's APPROVE for that commit; your OK replaces it.
+        commit; QA passed on that commit; not conflicting; no `hold` label; no deleted or skipped tests; main not
+        broken; size and sensitive paths as below. An auto-merge also needs the merge review's APPROVE for that
+        commit; your OK replaces it.
+        Size and sensitive paths with `merge_relaxed` on (the default; /factory:autonomy set merge_relaxed off
+        restores the strict rules):
+          - only production code counts toward the size: tests, lockfiles, docs, translations and generated
+            files don't. Up to merge.max_lines (400) code lines merges as usual; up to merge.review_max_lines
+            (1500) merges after the stricter merge review (Opus, extra checklist); more is yours.
+          - HARD paths are always yours: CI/infra, auth and security, the contract, factory and agent files,
+            CODEOWNERS, .env, production app settings, and destructive or edited migrations.
+          - REVIEWABLE paths get the stricter merge review instead: Program.cs, Middleware/, Validation/,
+            dependencies and lockfiles, other app settings, vite.config, .gitignore/.gitattributes, new
+            migrations that only add, and tests of a HARD area (for example tests/**/Auth/).
+        With `merge_relaxed` off: at most merge.max_lines changed lines (all files) and no sensitive path at all.
         Merges with `gh pr merge --squash --match-head-commit <sha> --auto --delete-branch` and a PR comment.
   bash scripts/gate merge-review record <repo> <pr> approve|hold <sha> <reason…>
         the merge reviewer's verdict for that exact commit, recorded only while the task's `review` timer runs
@@ -43,20 +54,39 @@ import gate
 import limits
 import notify
 
-SENSITIVE = [
+# Always yours (with merge_relaxed on, a test file under one of these is REVIEWABLE instead).
+HARD = [
     r"^\.github/", r"(^|/)infra/", r"\.bicep$",                                         # CI and infra
-    r"(^|/)[^/]*[Aa]uth[^/]*(/|$)", r"(^|/)Program\.cs$", r"(^|/)Middleware/",           # auth and security
-    r"(?i)rate-?limit", r"(^|/)Validation/", r"(?i)(gdpr|personal-?data)",
-    r"(^|/)Migrations/", r"ModelSnapshot\.cs$",                                          # database
+    r"(^|/)[^/]*[Aa]uth[^/]*(/|$)", r"(?i)rate-?limit", r"(?i)(gdpr|personal-?data)",     # auth and security
+    r"(?i)cors",
+    r"(^|/)Migrations/", r"ModelSnapshot\.cs$",                                          # database (new additive
+                                                                                         # migrations: REVIEWABLE)
     r"^\.factory/", r"^docs/factory/",                                                   # factory files
     r"(^|/)contracts/", r"openapi\.ya?ml$",                                              # API contract
-    r"\.csproj$", r"Directory\.(Packages|Build)\.props$", r"(^|/)package(-lock)?\.json$",
-    r"pnpm-lock\.yaml$", r"yarn\.lock$",                                                 # dependencies
-    r"appsettings[^/]*\.json$", r"(^|/)\.env", r"vite\.config\.", r"(?i)cors",           # app configuration
-    r"(^|/)\.gitattributes$", r"(^|/)\.gitignore$", r"CODEOWNERS$", r"(^|/)CLAUDE[^/]*\.md$", r"(^|/)\.claude/",
+    r"(^|/)\.env", r"appsettings\.Production[^/]*\.json$",                               # secrets, prod config
+    r"CODEOWNERS$", r"(^|/)CLAUDE[^/]*\.md$", r"(^|/)\.claude/",                          # repo and agent rules
 ]
+# The stricter merge review may approve these (with merge_relaxed on).
+REVIEWABLE = [
+    r"(^|/)Program\.cs$", r"(^|/)Middleware/", r"(^|/)Validation/",                     # wiring and validation
+    r"\.csproj$", r"Directory\.(Packages|Build)\.props$", r"(^|/)package(-lock)?\.json$",
+    r"pnpm-lock\.yaml$", r"yarn\.lock$", r"packages\.lock\.json$",                      # dependencies
+    r"appsettings[^/]*\.json$", r"vite\.config\.",                                       # app configuration
+    r"(^|/)\.gitattributes$", r"(^|/)\.gitignore$",                                      # repo plumbing
+]
+SENSITIVE = HARD + REVIEWABLE  # merge_relaxed off: every one of them is yours
 TEST_FILE = re.compile(r"(\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/)")
 SKIP_ADDED = re.compile(r"^\+.*(\[(Fact|Theory)\([^)]*Skip\s*=|\[Ignore|\b(it|test|describe)\.(skip|fixme)\(|\bx(it|describe)\()")
+# Lines that don't count toward the size with merge_relaxed on: tests, docs, translations, lockfiles, generated files.
+NOT_CODE = re.compile(r"(\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/|\.md$|(^|/)docs?/|"
+                      r"(^|/)locales?/|(^|/)i18n/|package-lock\.json$|pnpm-lock\.yaml$|yarn\.lock$|"
+                      r"packages\.lock\.json$|\.Designer\.cs$|ModelSnapshot\.cs$|\.g\.cs$|\.snap$|"
+                      r"(^|/)__snapshots__/)")
+MIGRATION = re.compile(r"(^|/)Migrations/")
+MIGRATION_CODE = re.compile(r"(^|/)Migrations/(?!.*(\.Designer\.cs|ModelSnapshot\.cs)$).*\.cs$")
+# Operations in a migration's Up() that change or remove existing data or schema.
+DESTRUCTIVE_OP = re.compile(r"\b(Drop(Table|Column|Index|ForeignKey|PrimaryKey|UniqueConstraint|CheckConstraint|Schema|"
+                            r"Sequence)|Rename(Table|Column|Index)|AlterColumn|AlterTable|AlterSequence|Sql)\s*\(")
 MECHANICAL = re.compile(r"(^|/)(openapi\.ya?ml|CODEMAP\.md)$")
 CONTEXT = "factory/merge-review"
 
@@ -87,6 +117,66 @@ def sensitive_files(files: list[str]) -> list[str]:
 def sensitive_patterns() -> list[re.Pattern]:
     extra = (cfg().get("merge") or {}).get("sensitive") or []
     return [re.compile(p) for p in SENSITIVE + list(extra)]
+
+
+def hard_patterns() -> list[re.Pattern]:
+    extra = (cfg().get("merge") or {}).get("sensitive") or []  # your additions are always yours
+    return [re.compile(p) for p in HARD + list(extra)]
+
+
+def classify(files: list[str], additive: list[str]) -> tuple[list[str], list[str]]:
+    """(hard, reviewable) files with merge_relaxed on. `additive`: new migration files whose Up() only creates,
+    as read from the diff. Migrations are REVIEWABLE only when every migration code file of the PR is in it
+    (then its Designer and the model snapshot are too); anything not proven additive is HARD."""
+    mig_code = [f for f in files if MIGRATION_CODE.search(f)]
+    proven = bool(mig_code) and all(f in additive for f in mig_code)
+    hard_p, rev_p = hard_patterns(), [re.compile(p) for p in REVIEWABLE]
+    hard, rev = [], []
+    for f in files:
+        if any(p.search(f) for p in hard_p):
+            if TEST_FILE.search(f):
+                rev.append(f)
+            elif (MIGRATION.search(f) or f.endswith("ModelSnapshot.cs")) and proven:
+                rev.append(f)
+            else:
+                hard.append(f)
+        elif any(p.search(f) for p in rev_p):
+            rev.append(f)
+    return hard, rev
+
+
+def code_lines(view: dict) -> int:
+    """Changed lines of production code: tests, docs, translations, lockfiles and generated files left out.
+    Falls back to the PR's total when GitHub gave no per-file counts."""
+    files = view.get("files") or []
+    if not any("additions" in f for f in files):
+        return int(view.get("additions") or 0) + int(view.get("deletions") or 0)
+    return sum(int(f.get("additions") or 0) + int(f.get("deletions") or 0)
+               for f in files if not NOT_CODE.search(f.get("path", "")))
+
+
+def size_limits() -> tuple[int, int]:
+    m = cfg().get("merge") or {}
+    return int(m.get("max_lines", 400)), int(m.get("review_max_lines", 1500))
+
+
+def extra_review(repo: str, pr: int, view: dict | None = None) -> list[str]:
+    """Why this PR needs the stricter merge review (Opus, extra checklist) before an auto-merge. Empty when it
+    needs only the usual one, or when merge_relaxed is off (then those PRs are yours anyway)."""
+    if not settings().get("merge_relaxed", True):
+        return []
+    view = view or pr_view(repo, pr)
+    files = [f.get("path", "") for f in view.get("files") or []]
+    _findings, _destructive, additive = scan_patch(repo, pr)
+    _hard, rev = classify(files, additive)
+    out = []
+    max_lines, _ = size_limits()
+    code = code_lines(view)
+    if code > max_lines:
+        out.append(f"large: {code} changed code lines (over {max_lines})")
+    if rev:
+        out.append("reviewable sensitive files: " + ", ".join(rev[:6]) + (" …" if len(rev) > 6 else ""))
+    return out
 
 
 def pr_view(repo: str, pr: int) -> dict:
@@ -202,18 +292,53 @@ def qa_ok(view: dict, repo: str, pr: int) -> bool:
 
 # ---------------------------------------------------------------- merge
 
-def diff_findings(repo: str, pr: int) -> list[str]:
+_patch_cache: dict = {}
+
+
+def scan_patch(repo: str, pr: int) -> tuple[list[str], list[str], list[str]]:
+    """(findings, destructive migration files, additive migration files) from the PR's diff. Findings: deleted
+    or skipped tests. Additive: new migration code files whose Up() only creates.
+    A migration file is destructive when it isn't new (an edited migration) or its Up() drops, renames or
+    alters something, or runs raw SQL. Down() is ignored: an additive migration's Down() drops what Up() adds."""
+    if (repo, pr) in _patch_cache:
+        return _patch_cache[(repo, pr)]
     patch = gh(["pr", "diff", str(pr), "--repo", repo])
-    out, current, deleted = [], None, False
+    out, destructive, seen_new = [], set(), set()
+    current, is_new, section = None, False, None
+
+    def close(path, new):
+        if path and MIGRATION_CODE.search(path):
+            (seen_new if new else destructive).add(path)
+
     for line in patch.splitlines():
         if line.startswith("diff --git "):
+            close(current, is_new)
             m = re.match(r"diff --git a/(\S+) b/(\S+)", line)
-            current, deleted = (m.group(2) if m else None), False
-        elif line.startswith("deleted file mode") and current and TEST_FILE.search(current):
-            out.append(f"deletes test file {current}")
+            current, is_new, section = (m.group(2) if m else None), False, None
+        elif line.startswith("new file mode"):
+            is_new = True
+        elif line.startswith("deleted file mode") and current:
+            if TEST_FILE.search(current):
+                out.append(f"deletes test file {current}")
+            if MIGRATION.search(current):
+                destructive.add(current)
         elif SKIP_ADDED.search(line) and current:
             out.append(f"skips a test in {current}")
-    return sorted(set(out))
+        if current and MIGRATION_CODE.search(current) and line.startswith("+") and not line.startswith("+++"):
+            if re.search(r"\bvoid\s+Up\s*\(", line):
+                section = "up"
+            elif re.search(r"\bvoid\s+Down\s*\(", line):
+                section = "down"
+            elif section == "up" and DESTRUCTIVE_OP.search(line):
+                destructive.add(current)
+    close(current, is_new)
+    res = (sorted(set(out)), sorted(destructive), sorted(seen_new - destructive))
+    _patch_cache[(repo, pr)] = res
+    return res
+
+
+def diff_findings(repo: str, pr: int) -> list[str]:
+    return scan_patch(repo, pr)[0]
 
 
 def reasons_for(repo: str, pr: int, view: dict, need_review: bool = True) -> list[str]:
@@ -241,15 +366,27 @@ def reasons_for(repo: str, pr: int, view: dict, need_review: bool = True) -> lis
         r.append("QA hasn't passed this commit")
     if need_review and not review_ok(repo, pr, head):
         r.append("the merge review hasn't approved this commit")
-    lines = int(view.get("additions") or 0) + int(view.get("deletions") or 0)
-    max_lines = int((cfg().get("merge") or {}).get("max_lines", 400))
-    if lines > max_lines:
-        r.append(f"{lines} changed lines (limit {max_lines})")
     files = [f.get("path", "") for f in view.get("files") or []]
-    sens = sensitive_files(files)
-    if sens:
-        r.append("sensitive: " + ", ".join(sens[:4]) + (" …" if len(sens) > 4 else ""))
-    r += diff_findings(repo, pr)
+    findings, destructive, additive = scan_patch(repo, pr)
+    max_lines, review_max = size_limits()
+    if settings().get("merge_relaxed", True):
+        code = code_lines(view)
+        if code > review_max:
+            r.append(f"{code} changed code lines (limit {review_max}; tests, docs, lockfiles and generated files "
+                     "not counted)")
+        hard, _rev = classify(files, additive)
+        if hard:
+            r.append("sensitive: " + ", ".join(hard[:4]) + (" …" if len(hard) > 4 else ""))
+        if destructive:
+            r.append("migration that drops, renames, alters or edits: " + ", ".join(destructive[:3]))
+    else:
+        lines = int(view.get("additions") or 0) + int(view.get("deletions") or 0)
+        if lines > max_lines:
+            r.append(f"{lines} changed lines (limit {max_lines})")
+        sens = sensitive_files(files)
+        if sens:
+            r.append("sensitive: " + ", ".join(sens[:4]) + (" …" if len(sens) > 4 else ""))
+    r += findings
     if notify.run_state().get("main_broken"):
         r.append("main is broken")
     return r
@@ -293,10 +430,12 @@ def cmd_merge(repo_arg: str, pr: int) -> None:
         print("MERGE HOLD: " + "; ".join(reasons))
         return
     if auto:
-        print(do_merge(repo, pr, head, "CI green, QA passed and the merge review approved this commit; no sensitive "
-                                       "paths, no deleted or skipped tests, main green."))
+        extra = extra_review(repo, pr, view)
+        print(do_merge(repo, pr, head, "CI green, QA passed and the merge review approved this commit"
+                                       + (" (stricter review: " + "; ".join(extra) + ")" if extra else "")
+                                       + "; no paths that are always yours, no deleted or skipped tests, main green."))
         return
-    print("MERGE ASK: " + decide_ask(ref, head, f"Merge {short}? {title}\nQA ✓ · CI ✓ · no sensitive files"))
+    print("MERGE ASK: " + decide_ask(ref, head, f"Merge {short}? {title}\nQA ✓ · CI ✓ · no paths that are always yours"))
 
 
 def decide_ask(ref: str, head: str, text: str) -> str:

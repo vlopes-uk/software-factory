@@ -24,7 +24,20 @@ Do **not** read the PR description, its comments, the QA review or the developer
 - **Scope:** the diff does what the task asks, nothing more and nothing less. Unrelated refactors, new features or files outside the task's area are scope creep.
 - **Contract and architecture:** routes, status codes, schemas and errors match the contract; the code sits where the architecture and `CODEMAP.md` say.
 - **Tests that mean something:** each acceptance criterion has a test that would fail if the behaviour broke. Tests that only assert "no exception", mock the thing under test, or were loosened to pass are a HOLD.
-- **Risk:** secrets or credentials, auth or authorization changes, data migrations, deleted or skipped tests, new dependencies, disabled checks. Any of these is a HOLD, whatever else is fine.
+- **Risk:** secrets or credentials, auth or authorization changes, deleted or skipped tests, disabled or loosened checks (lint rules, analyzers, CI steps, test timeouts). Any of these is a HOLD, whatever else is fine. New dependencies, wiring and additive migrations are judged under **Stricter review** when your prompt asks for it; without that line they don't reach you.
+
+## Stricter review
+
+When your prompt has a `Stricter review:` line, the gate let a large PR or one that touches reviewable sensitive files merge without the human, **only** if you can approve each item below. Any item you can't check, or don't like, is a HOLD.
+
+- **Large PR:** read every production file, not a sample. It must still be one task's work; a PR that bundles several stories, or refactors beyond the task, is a HOLD (ask for a split).
+- **Dependencies** (`*.csproj`, `Directory.*.props`, `package.json`, lockfiles): each new or upgraded package is needed by this task, widely used and maintained, pinned to a released version (no git URLs, no pre-release unless the task says so), and no major-version jump of an existing package. Lockfile changes match the manifest change and nothing else.
+- **Wiring and validation** (`Program.cs`, `Middleware/`, `Validation/`): only adds what the feature needs (a registration, a new validator). Removing or weakening validation, changing the middleware order, or touching auth, CORS or error handling is a HOLD.
+- **New migration:** creates only (tables, columns, indexes); new non-nullable columns on existing tables have a default; it matches the entities in the diff and the architecture's data model. The gate already refuses drops, renames, alters, raw SQL and edits of existing migrations.
+- **App settings, `vite.config`, `.gitignore`/`.gitattributes`:** non-secret values only, nothing that turns a check or a security header off, nothing that hides source files from git.
+- **Tests of a sensitive area** (for example `tests/**/Auth/`): assertions are added or made stricter, never removed or loosened.
+
+A HOLD now goes back to the developer for one fix round, so write the reason as something they can act on (which file, what to change).
 
 ## Verdict
 

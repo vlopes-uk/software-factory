@@ -145,6 +145,57 @@ def test_real_wins_over_load_and_errors_never_crash():
     assert p.returncode == 2
 
 
+RUNS = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status"
+
+
+def slot(tmp, env, *extra):
+    return subprocess.run([sys.executable, str(GATE), "ci", "slot", *extra], cwd=tmp, capture_output=True,
+                          text=True, env=env).stdout
+
+
+def test_ci_slot_limits_runs_across_both_repos():
+    busy = [{"databaseId": 1, "status": "in_progress"}, {"databaseId": 2, "status": "completed"}]
+    queued = [{"databaseId": 3, "status": "queued"}]
+    tmp, env = repo_with({RUNS.format("api"): busy, RUNS.format("web"): []})
+    out = slot(tmp, env)
+    assert out.startswith("CI SLOT FREE (1/2)"), out                    # default max_ci_runs = 2
+    out = slot(tmp, env, "--max-wait", "0s")                           # the reservation counts for 3 minutes
+    assert out.startswith("CI SLOT BUSY (2/2"), out
+    tmp, env = repo_with({RUNS.format("api"): busy, RUNS.format("web"): queued})
+    assert slot(tmp, env, "--max-wait", "0s").startswith("CI SLOT BUSY (2/2")
+    cfgp = Path(tmp) / ".factory/config.json"                          # you raise it
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "autonomous", "max_ci_runs": 3}
+    cfgp.write_text(json.dumps(cfg))
+    assert slot(tmp, env).startswith("CI SLOT FREE (2/3)")
+    # after a load failure the limit is 1 for the cool-down
+    tmp, env = repo_with({RUNS.format("api"): busy, RUNS.format("web"): []})
+    fh = Path(env["FACTORY_HOME"])
+    fh.mkdir(parents=True, exist_ok=True)
+    import time
+    (fh / "ci-load-bk-product.json").write_text(json.dumps({"at": time.time() - 600}))
+    out = slot(tmp, env, "--max-wait", "0s")
+    assert out.startswith("CI SLOT BUSY (1/1") and "load failure 10m ago" in out, out
+    (fh / "ci-load-bk-product.json").write_text(json.dumps({"at": time.time() - 4000}))
+    assert slot(tmp, env).startswith("CI SLOT FREE (1/2)")
+    tmp, env = repo_with({})                                           # gh fails: push anyway
+    assert slot(tmp, env).startswith("CI SLOT UNKNOWN")
+
+
+def test_load_rerun_waits_for_a_slot_and_load_starts_the_cooldown():
+    tl = log("build-test", "Run dotnet test --no-build", "   System.Threading.Tasks.TaskCanceledException: canceled.")
+    full = [{"databaseId": 1, "status": "in_progress"}, {"databaseId": 2, "status": "queued"}]
+    out = wait({HEAD: {"headRefOid": "abc"}, CHECKS: [check("build-test", "fail")],
+                RUN: {"attempt": 1, "jobs": [job("build-test", "failure", "Run dotnet test --no-build")]}, LOG: tl,
+                RUNS.format("api"): full, RUNS.format("web"): []}, "--max-wait", "0s")
+    assert out.startswith("CI PENDING abc (load failure in build-test; its re-run waits for a free CI slot)"), out
+    tmp, env = repo_with({HEAD: {"headRefOid": "abc"}, CHECKS: [check("build-test", "fail")],
+                          RUN: {"attempt": 2, "jobs": [job("build-test", "failure", "Run dotnet test --no-build")]},
+                          LOG: tl})
+    subprocess.run([sys.executable, str(GATE), "ci", "wait", "api", "31"], cwd=tmp, capture_output=True, env=env)
+    assert (Path(env["FACTORY_HOME"]) / "ci-load-bk-product.json").exists()
+
+
 def test_fix_format_pushes_to_the_pr_branch():
     import shutil
     if not shutil.which("git"):
