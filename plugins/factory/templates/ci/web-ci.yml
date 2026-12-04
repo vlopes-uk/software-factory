@@ -11,10 +11,64 @@ permissions:
   contents: read
   pull-requests: write   # SWA preview URL comment
   id-token: write
+# A new push to a PR cancels its older run. On main a newer push replaces the one still waiting (GitHub keeps one pending
+# run per group), so a burst of merges is tested and deployed once, as the newest commit; a running deploy is never cut off.
+concurrency:
+  group: web-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'closed' && 'close' || 'run' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  build-test:
-    if: github.event.action != 'closed' && github.event_name != 'release'
+  # Decides whether the tests need to run (no tokens, ~20 s on GitHub's machines). Never fails: on any doubt it says "test".
+  #   pull request: a docs-only change (*.md, docs/) skips the tests.
+  #   push to main: a docs-only commit, or a squash merge whose file tree is exactly the tree a test job of its PR tested
+  #   and passed (each test job leaves a `tested-tree <tree>` notice), skips them. Deploys and smoke checks still run.
+  plan:
+    if: github.event_name != 'release' && github.event.action != 'closed'
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: { contents: read, checks: read, pull-requests: read }
+    outputs:
+      test: ${{ steps.p.outputs.test }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TEST_JOBS: build-test        # every job that runs tests; each must have passed on the PR's tree
+        run: |
+          test=true; why="full run"
+          docs_only() { [ -n "$1" ] && ! grep -qvE '(\.md$|^docs/)' <<< "$1"; }
+          if [ "$EVENT" = pull_request ]; then
+            docs_only "$(git diff --name-only "$BASE" HEAD 2> /dev/null)" && { test=false; why="docs-only change"; }
+          elif docs_only "$(git diff --name-only HEAD^ HEAD 2> /dev/null)"; then
+            test=false; why="docs-only commit"
+          else
+            tree=$(git rev-parse 'HEAD^{tree}')
+            pr=$(gh api "repos/$REPO/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' 2> /dev/null || true)
+            if [ -n "$pr" ]; then
+              head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha 2> /dev/null || true)
+              all=true
+              for job in $TEST_JOBS; do
+                id=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=$job" \
+                  --jq '[.check_runs[] | select(.conclusion == "success")][0].id // empty' 2> /dev/null || true)
+                if [ -z "$id" ] || ! gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2> /dev/null \
+                    | grep -qx "tested-tree $tree"; then all=false; fi
+              done
+              $all && { test=false; why="PR #$pr already tested exactly this code"; }
+            fi
+          fi
+          echo "test=$test" >> "$GITHUB_OUTPUT"
+          echo "::notice title=CI plan::$why"
+
+  build-test:
+    needs: plan
+    if: ${{ !cancelled() && github.event.action != 'closed' && github.event_name != 'release' }}
+    runs-on: ubuntu-latest   # or your self-hosted runner labels
+    env:
+      TESTS: ${{ needs.plan.outputs.test != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,18 +79,35 @@ jobs:
       - run: npm run gen:api             # src/api/schema.d.ts is generated from contracts/openapi.yaml, never committed
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test -- --run --coverage
-      - run: npm run build
+      # CI_TEST_WORKERS (repository variable): workers per test runner. Sized so max_ci_runs runs fit the runner VM.
+      - if: ${{ env.TESTS == 'true' }}
+        run: npm test -- --run --coverage --maxWorkers=${{ vars.CI_TEST_WORKERS || 3 }}
+      - run: npm run build               # always: deploy uses this build
       - run: echo "{\"version\":\"${{ github.sha }}\"}" > dist/version.json   # served at /version.json; checked after deploys
-      - run: npx playwright install --with-deps chromium
-      - run: npx playwright test         # runs against the vite preview server with MSW
-      - run: npm audit --omit=dev --audit-level=high
+      # GitHub-hosted runners start empty; a self-hosted runner keeps its browsers, so it skips the cache.
+      - if: ${{ env.TESTS == 'true' }}
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - if: ${{ env.TESTS == 'true' && runner.environment == 'github-hosted' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - if: ${{ env.TESTS == 'true' }}
+        run: npx playwright install --with-deps chromium
+      - if: ${{ env.TESTS == 'true' }}
+        run: npx playwright test --workers=${{ vars.CI_TEST_WORKERS || 2 }}   # vite preview server with MSW
+      - if: ${{ env.TESTS == 'true' }}
+        run: npm audit --omit=dev --audit-level=high
+      # Lets the push to main skip re-running these tests when it merges exactly this tree (see plan).
+      - if: ${{ needs.plan.outputs.test != 'false' }}
+        run: echo "::notice title=tested-tree::tested-tree $(git rev-parse 'HEAD^{tree}')"
       - uses: actions/upload-artifact@v4
         with: { name: dist, path: dist }
   deploy:
     needs: build-test
     # PR previews and dev only: a push to hotfix/** must never upload to the SWA (it would land on dev)
-    if: github.event.action != 'closed' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    if: ${{ !cancelled() && needs.build-test.result == 'success' && github.event.action != 'closed' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'dev' || 'preview' }}
     steps:

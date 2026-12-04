@@ -17,7 +17,8 @@ What it works out, so no skill repeats it:
   - the hotfix base branch (`Hotfix: vX.Y.Z` at the top of the issue), which must exist on GitHub
   - the mode files the developer must read: bug (label `bug`), hotfix, rebase, backport
   - for QA: the task behind the PR (`Closes #N`), the review depth (light -> MODEL: haiku) and the CI line
-  - for the merge review: the head commit and the size (over 300 changed lines -> MODEL: opus)
+  - for the merge review: the head commit, the size and the stricter-review reasons (over 300 changed lines
+    or any stricter-review reason -> MODEL: opus)
 """
 from __future__ import annotations
 
@@ -198,7 +199,14 @@ def merge_review(ref: str, rng: str | None) -> None:
              f"> Product repo: `{gate.ROOT.resolve()}`; binding contract: `{contract}`; task: `{task or 'unknown'}`."]
     if rng:
         lines.append(f"> Re-review after rebase: `git range-diff {rng}`")
-    emit("factory:merge-reviewer", task or f"{repo}#?", lines, "opus" if size > 300 else None)
+    try:
+        extra = merge.extra_review(repo, pr, view)
+    except (RuntimeError, ValueError):
+        extra = ["the diff couldn't be read in advance: review it as a large PR"]
+    if extra:
+        lines.append("> Stricter review: " + "; ".join(extra) + ". Use the checklist under **Stricter review** in "
+                     "your instructions.")
+    emit("factory:merge-reviewer", task or f"{repo}#?", lines, "opus" if size > 300 or extra else None)
 
 
 def cmd(args: list[str]) -> None:

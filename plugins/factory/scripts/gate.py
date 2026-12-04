@@ -157,8 +157,13 @@ AUTONOMY_KEYS = {
                                   "them (autonomous); off: it only watches and alerts"),
     "merge": (bool, None, None, "autonomous only: merge PRs that pass the merge rules; off = autonomous, but "
                                 "every merge asks your OK"),
+    "merge_relaxed": (bool, None, None, "size counts production code only, and large PRs or reviewable sensitive "
+                                        "files (dependencies, Program.cs, additive migrations…) may merge after a "
+                                        "stricter merge review; off = every sensitive path and >max_lines is yours"),
+    "max_ci_runs": (int, 1, 6, "CI runs (both repos) the factory lets run or queue at once; drops to 1 for an hour "
+                               "after a load failure"),
 }
-BUDGET_DEFAULTS = {"pause_at_5h_pct": 90, "weekly_reserve_pct": 10}
+BUDGET_DEFAULTS = {"pause_at_5h_pct": 90, "weekly_reserve_pct": 10, "merge_relaxed": True, "max_ci_runs": 2}
 AUTONOMY_PRESETS = {
     "manual":     {"auto_qa": False, "max_fix_rounds": 0, "max_tasks_per_run": 1, "max_parallel": 1,
                    "watcher": False, "merge": False},
@@ -253,13 +258,15 @@ def autonomy_summary(eff: dict) -> str:
             bits.append("asks for your OK before starting a task and before merging (phone OK/Hold or /factory:ok)")
         else:
             bits.append(f"starts ready tasks and goes on to the next (max {eff['max_tasks_per_run']} per run)")
-            bits.append("merges PRs that pass the merge rules and the merge review" if eff["merge"]
+            bits.append(("merges PRs that pass the merge rules and the merge review"
+                         + (" (relaxed: large or reviewable-sensitive PRs after a stricter review)"
+                            if eff.get("merge_relaxed", True) else " (strict rules)")) if eff["merge"]
                         else "asks for your OK before every merge (merge off)")
-        bits.append(f"max {eff['max_parallel']} in parallel")
+        bits.append(f"max {eff['max_parallel']} in parallel, at most {eff.get('max_ci_runs', 2)} CI run(s) at once")
     bits.append({"off": "the watcher only watches and alerts", "suggest": "the watcher offers ready tasks for your OK",
                  "start": "the watcher starts runs by itself"}[eff["watch_action"]])
     bits.append(f"pauses at {eff['pause_at_5h_pct']}% of the 5-hour window and keeps {eff['weekly_reserve_pct']}% of the week for you")
-    return f"{p}: " + "; ".join(bits) + ". Phase approvals, prod releases and merges of sensitive paths always need you."
+    return f"{p}: " + "; ".join(bits) + ". Phase approvals, prod releases and merges of the always-yours paths (CI/infra, auth, contract, destructive migrations…) always need you."
 
 
 def parse_value(key: str, text: str):

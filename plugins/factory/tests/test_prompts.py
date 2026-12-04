@@ -108,6 +108,14 @@ def test_qa_and_merge_review_prompts_pick_depth_and_model():
     assert "MODEL" not in out and "Review depth" not in out, out
     out = gate(tmp, env, "prompt", "merge-review", "api#32")
     assert "AGENT: factory:merge-reviewer\nMODEL: opus\nTASK: me/bk-api#12" in out and "head commit `abc1234`" in out, out
+    # a small PR that touches a reviewable sensitive file: Opus and the stricter checklist
+    dep = dict(small, files=[{"path": "src/Api/Api.csproj"}])
+    vk33 = view_key.replace("view 32", "view 33")
+    tmp, env = product({API: [{"number": 12, "title": "t", "body": "x", "labels": []}]}, {},
+                       {vk33: dict(dep, headRefOid="abc1234", number=33),
+                        f"pr diff 33 --repo {API}": "diff --git a/src/Api/Api.csproj b/src/Api/Api.csproj\n"})
+    out = gate(tmp, env, "prompt", "merge-review", "api#33")
+    assert "MODEL: opus" in out and "Stricter review: reviewable sensitive files: src/Api/Api.csproj" in out, out
 
 
 def test_labels_and_setup():

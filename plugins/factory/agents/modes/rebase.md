@@ -14,5 +14,5 @@ Read this when your prompt says `mode: rebase`, or before you rebase in any othe
   - **web:** `src/api/schema.d.ts` is gitignored and can't conflict. If it shows up, the branch committed it by mistake: `git rm --cached` it.
   - `CODEMAP.md`: union merge (`.gitattributes`) normally avoids conflicts; if one remains, keep both rows, alphabetical.
   - Anything else is a real conflict: resolve only the hunks (`git diff` on that file), then run the affected tests for the files you resolved (the stack profile's *Verify* commands), never the full suite.
-- During a rebase, `--ours` is **main** and `--theirs` is **your commit**. Finish with `git rebase --continue`, run the affected tests once, then `git push --force-with-lease`.
+- During a rebase, `--ours` is **main** and `--theirs` is **your commit**. Finish with `git rebase --continue`, run the affected tests once, then wait for a CI slot (`gate ci slot`, as in your main instructions) and `git push --force-with-lease`.
 - If the same files keep conflicting with another open task, say so in your return value: the planner should have sequenced them (shared hotspot).

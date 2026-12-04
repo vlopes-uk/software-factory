@@ -9,22 +9,87 @@ on:
 permissions:
   contents: read
   id-token: write        # OIDC to Azure (deploy job)
+# A new push to a PR cancels its older run. On main a newer push replaces the one still waiting (GitHub keeps one pending
+# run per group), so a burst of merges is tested and deployed once, as the newest commit; a running deploy is never cut off.
+concurrency:
+  group: api-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  build-test:
+  # Decides whether the tests need to run (no tokens, ~20 s on GitHub's machines). Never fails: on any doubt it says "test".
+  #   pull request: a docs-only change (*.md, docs/) skips the tests.
+  #   push to main: a docs-only commit, or a squash merge whose file tree is exactly the tree a test job of its PR tested
+  #   and passed (each test job leaves a `tested-tree <tree>` notice), skips them. Deploys and smoke checks still run.
+  plan:
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: { contents: read, checks: read, pull-requests: read }
+    outputs:
+      test: ${{ steps.p.outputs.test }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TEST_JOBS: build-test        # every job that runs tests; each must have passed on the PR's tree
+        run: |
+          test=true; why="full run"
+          docs_only() { [ -n "$1" ] && ! grep -qvE '(\.md$|^docs/)' <<< "$1"; }
+          if [ "$EVENT" = pull_request ]; then
+            docs_only "$(git diff --name-only "$BASE" HEAD 2> /dev/null)" && { test=false; why="docs-only change"; }
+          elif docs_only "$(git diff --name-only HEAD^ HEAD 2> /dev/null)"; then
+            test=false; why="docs-only commit"
+          else
+            tree=$(git rev-parse 'HEAD^{tree}')
+            pr=$(gh api "repos/$REPO/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' 2> /dev/null || true)
+            if [ -n "$pr" ]; then
+              head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha 2> /dev/null || true)
+              all=true
+              for job in $TEST_JOBS; do
+                id=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=$job" \
+                  --jq '[.check_runs[] | select(.conclusion == "success")][0].id // empty' 2> /dev/null || true)
+                if [ -z "$id" ] || ! gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2> /dev/null \
+                    | grep -qx "tested-tree $tree"; then all=false; fi
+              done
+              $all && { test=false; why="PR #$pr already tested exactly this code"; }
+            fi
+          fi
+          echo "test=$test" >> "$GITHUB_OUTPUT"
+          echo "::notice title=CI plan::$why"
+
+  build-test:
+    needs: plan
+    if: ${{ !cancelled() && github.event_name != 'release' }}
+    runs-on: ubuntu-latest   # or your self-hosted runner labels
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      # GitHub-hosted runners start empty; a self-hosted runner keeps its NuGet cache, so it skips this.
+      - if: ${{ runner.environment == 'github-hosted' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props', '**/Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
       - run: dotnet restore
       - run: dotnet build --no-restore -warnaserror
       - run: dotnet format --verify-no-changes --no-restore
-      - run: dotnet test --no-build --collect:"XPlat Code Coverage" --logger trx
-      - run: dotnet list package --vulnerable --include-transitive
+      # CI_TEST_WORKERS (repository variable): test projects run at once. Sized so max_ci_runs runs fit the runner VM.
+      - if: ${{ needs.plan.outputs.test != 'false' }}
+        run: dotnet test --no-build -maxcpucount:${{ vars.CI_TEST_WORKERS || 2 }} --collect:"XPlat Code Coverage" --logger trx
+      - if: ${{ needs.plan.outputs.test != 'false' }}
+        run: dotnet list package --vulnerable --include-transitive
+      # Lets the push to main skip re-running these tests when it merges exactly this tree (see plan).
+      - if: ${{ needs.plan.outputs.test != 'false' }}
+        run: echo "::notice title=tested-tree::tested-tree $(git rev-parse 'HEAD^{tree}')"
   deploy-dev:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.build-test.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     needs: build-test
     runs-on: ubuntu-latest
     environment: dev
