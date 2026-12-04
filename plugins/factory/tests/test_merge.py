@@ -272,6 +272,18 @@ def test_relaxed_rules_merge_reviewable_and_large_prs():
         assert out.startswith("MERGE HOLD") and want in out, (kw, out)
 
 
+def test_skipped_checks_count_as_passed_but_not_all_of_them():
+    g = base_gh()
+    g[CHECKS] = [{"name": "unit", "bucket": "pass", "link": "x"}, {"name": "integration", "bucket": "skipping", "link": "x"}]
+    tmp, env = repo(g, {"preset": "autonomous"})
+    review(tmp, env)
+    assert gate(tmp, env, "merge", "api", "31").startswith("MERGED")
+    g[CHECKS] = [{"name": "integration", "bucket": "skipping", "link": "x"}]
+    tmp, env = repo(g, {"preset": "autonomous"})
+    review(tmp, env)
+    assert "no CI checks" in gate(tmp, env, "merge", "api", "31")   # ci.checks drops skipped jobs
+
+
 def test_strict_rules_when_relaxed_is_off():
     strict = {"preset": "autonomous", "merge_relaxed": False}
     for kw, want in [(dict(files=[{"path": "src/Api/Api.csproj"}]), "sensitive: src/Api/Api.csproj"),
