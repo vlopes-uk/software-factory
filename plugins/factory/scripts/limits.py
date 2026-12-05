@@ -357,6 +357,9 @@ def resume_all() -> list[str]:
     return lifted
 
 
+FRESH_PCT = 20  # a task bigger than a whole 5h window starts only below this
+
+
 def cmd_check(task: str | None, hours: str | None) -> None:
     try:
         import notify
@@ -396,15 +399,22 @@ def cmd_check(task: str | None, hours: str | None) -> None:
         pause(why, until)
         print(f"LIMITS PAUSE: {why}. No new work until {hhmm(until)}; {LIFT}.")
         return
-    if five and five["pct"] + (pred["five_hour"] or 0) >= limit5:
+    big = ""
+    if five and pred["five_hour"] and pred["five_hour"] >= limit5 and five["pct"] < FRESH_PCT:
+        # 5 Dec: a task predicted at ~140% of a whole window can never pass `pct + prediction < limit`, not even
+        # right after a reset, so it only ever ran when you tapped Continue. Start it while the window is fresh;
+        # the real limit still stops it (running work finishes; a usage-limit error pauses until the reset).
+        big = (f" · this task (~{pred['five_hour']:.0f}% of 5h, est {h:g}h) is bigger than a whole window: started "
+               f"while the window is fresh (under {FRESH_PCT}%); it stops at the real limit")
+    if not big and five and five["pct"] + (pred["five_hour"] or 0) >= limit5:
         until = five["resets_at"]
         why = f"5h at {five['pct']:.0f}%" + (f" (+~{pred['five_hour']:.0f}% for this task)" if pred["five_hour"] else "") \
               + f", limit {limit5}%"
         pause(why, until)
         print(f"LIMITS PAUSE: {why}; resets {hhmm(until)}. Start no new work; finish what's running; {LIFT}.")
         return
-    extra = ""
-    if h is not None:
+    extra = big
+    if h is not None and not big:
         extra = (f" · this task ~{pred['five_hour']:.0f}% of 5h (est {h:g}h)" if pred["five_hour"] is not None
                  else f" · no cost history yet for a prediction (est {h:g}h)")
     age = f" · last reading {round(r['age_min'])} min old (refreshes once this session talks to Claude)" if stale else ""
