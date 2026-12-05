@@ -285,6 +285,10 @@ def cmd_run(args: list[str]) -> None:
         update_state(run={"started": now, "heartbeat": now, "pid": os.getpid()}, launched=None, launch_failures=None)
         emit("run-begin", "▶ run started")
         print("RUN: lock taken")
+        import watch  # here, not at the top: watch imports notify
+        revived = watch.revive_if_quiet()
+        if revived:
+            print(revived)
     elif sub == "end":
         summary = " ".join(args[1:]).strip()
         update_state(run=None)

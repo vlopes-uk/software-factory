@@ -128,8 +128,8 @@ def test_run_lock():
 def test_watch_check_main_merged_blocked():
     run = lambda conclusion, rid: [{"databaseId": rid, "status": "completed", "conclusion": conclusion,
                                    "workflowName": "api-ci", "url": f"https://x/{rid}", "displayTitle": "T-02 list"}]
-    gh = {f"run list --repo {R} --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle": run("failure", 1),
-          "run list --repo me/bk-web --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle": [],
+    gh = {f"run list --repo {R} --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt": run("failure", 1),
+          "run list --repo me/bk-web --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt": [],
           f"pr list --repo {R} --state merged --limit 10 --json number,title,url": [{"number": 30, "title": "old", "url": "u"}],
           "pr list --repo me/bk-web --state merged --limit 10 --json number,title,url": [],
           f"issue list --repo {R} --label factory:blocked --state open --json number,title,url,comments":
@@ -149,7 +149,7 @@ def test_watch_check_main_merged_blocked():
     gate(tmp, env, "watch", "check")
     assert len(calls(tmp, "sendMessage")) == n                                 # no repeats
     fx = json.loads((Path(tmp) / "fx.json").read_text())
-    fx["gh"][f"run list --repo {R} --branch main --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle"] = run("success", 2)
+    fx["gh"][f"run list --repo {R} --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt"] = run("success", 2)
     fx["gh"][f"pr list --repo {R} --state merged --limit 10 --json number,title,url"] = [
         {"number": 31, "title": "[T-02] list", "url": "u31"}, {"number": 30, "title": "old", "url": "u"}]
     (Path(tmp) / "fx.json").write_text(json.dumps(fx))
@@ -341,6 +341,77 @@ def test_modes_switch_the_watcher_and_start_it():
     import watch as w2
     w2.running_pid = lambda: 4242
     assert "running (pid 4242)" in w2.ensure_running()
+
+def test_a_green_rerun_clears_main_broken_and_a_red_rerun_doesnt_alert_twice():
+    """5 Dec: run 47475727055 failed, was re-run green with the same id, and the flag stayed: merges were held for
+    hours. The key now holds updatedAt, so the re-run is read again."""
+    key = f"run list --repo {R} --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt"
+    run = lambda conclusion, at: [{"databaseId": 7, "status": "completed", "conclusion": conclusion, "workflowName": "api-ci",
+                                   "url": "https://x/7", "displayTitle": "T-05 types", "updatedAt": at}]
+    gh = {key: run("failure", "2026-12-05T04:03:00Z"),
+          f"run list --repo me/bk-web --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt": [],
+          f"pr list --repo {R} --state merged --limit 10 --json number,title,url": [],
+          "pr list --repo me/bk-web --state merged --limit 10 --json number,title,url": [],
+          f"issue list --repo {R} --label factory:blocked --state open --json number,title,url,comments": [],
+          "issue list --repo me/bk-web --label factory:blocked --state open --json number,title,url,comments": []}
+    tmp, env, fhome = product_repo(gh)
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "manual"}
+    cfgp.write_text(json.dumps(cfg))
+    state = lambda: json.loads((fhome / "run-state-bk-product.json").read_text())
+    alerts = lambda: [c for c in calls(tmp, "sendMessage") if "main is broken" in c["params"]["text"]]
+    gate(tmp, env, "watch", "check")
+    assert state()["main_broken"] == {R: 7} and len(alerts()) == 1
+    def set_run(conclusion, at):
+        fx = json.loads((Path(tmp) / "fx.json").read_text())
+        fx["gh"][key] = run(conclusion, at)
+        (Path(tmp) / "fx.json").write_text(json.dumps(fx))
+    set_run("failure", "2026-12-05T04:40:00Z")                                # re-run, red again: no second alert
+    gate(tmp, env, "watch", "check")
+    assert len(alerts()) == 1 and state()["main_broken"] == {R: 7}
+    set_run("success", "2026-12-05T05:10:00Z")                                # re-run, green: same id, cleared
+    gate(tmp, env, "watch", "check")
+    assert "main_broken" not in state()
+    assert "main is green again" in (fhome / "events-bk-product.jsonl").read_text()
+
+
+def test_a_check_past_its_time_is_ended_and_a_quiet_watcher_is_revived():
+    """5 Dec 05:02: the loop stopped right after a launch and nothing noticed for hours."""
+    tmp, env, fhome = product_repo()
+    g, limits, notify, watch = load(env)
+    assert watch.run_check(tmp, timeout=0) is None                            # never waits past its time
+    assert any(c.startswith("KILL ") for c in ghcalls(tmp))                    # and ends the whole tree
+    limits.write_json(watch.registry_path(), {"products": [tmp]})
+    assert watch.revive_if_quiet() is None                                    # never beat: nothing to judge yet
+    watch.beat()
+    assert watch.revive_if_quiet() is None                                    # fresh heartbeat
+    limits.write_json(watch.heartbeat_path(), {"at": "2026-12-05T05:02:00Z", "pid": 1})
+    os.environ["FACTORY_NOW"] = "2026-12-05T08:21:00Z"
+    try:
+        out = watch.revive_if_quiet()
+    finally:
+        os.environ.pop("FACTORY_NOW")
+    assert out.startswith("WATCHER REVIVED: quiet 199 min"), out
+    assert "WATCHER START" in ghcalls(tmp)
+    assert any("The watcher had been quiet for 199 min" in c["params"]["text"] for c in calls(tmp, "sendMessage"))
+    out = gate(tmp, dict(env, FACTORY_NOW="2026-12-05T08:30:00Z"), "run", "begin")   # a run start checks it too
+    assert "RUN: lock taken" in out and "WATCHER REVIVED" in out, out
+
+
+def test_a_check_whose_child_keeps_the_output_open_returns_at_once():
+    """The old loop read the check's output through a pipe: a process the check started that kept the pipe open
+    (here: a grandchild sleeping 20 s) held the loop until it ended. The output now goes to a file."""
+    import time
+    tmp, env, fhome = product_repo()
+    g, limits, notify, watch = load(env)
+    child = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); "
+             "print('WATCH CHECK: main')")
+    t0 = time.monotonic()
+    out = watch.run_check(tmp, timeout=15, argv=[sys.executable, "-c", child])
+    assert out.strip() == "WATCH CHECK: main", out
+    assert time.monotonic() - t0 < 8, "the loop waited for the grandchild"
+
 
 def test_a_launched_run_never_blocks_the_watcher():
     """2026-11-30: the launched console inherited the watcher's output pipe, so `watch check` (and the whole loop:
