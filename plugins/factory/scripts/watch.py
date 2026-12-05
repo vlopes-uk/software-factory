@@ -9,8 +9,9 @@
   bash scripts/gate watch install    write ~/.factory/factory-gate.py and print the Windows logon task command
 
 What one product check does:
-  - main health: the latest CI run on main in the api and web repos. Red: alert "main broken" (once per run).
-    Green: a channel line.
+  - main health: the latest CI run (the `ci.slot_workflow` workflow, default ci.yml) on main in the api and
+    web repos, read again whenever that run changes, so a re-run that goes green clears "main broken". Red: alert
+    "main broken" (once per run). Green: a channel line.
   - merged PRs: a channel line each.
   - blocked tasks (label factory:blocked): alert with the developer's question; reply to answer it.
   - the run lock: a run whose heartbeat is older than 30 minutes, with no agent timer of that run running
@@ -20,6 +21,9 @@ What one product check does:
     that task; in autonomous mode it starts a fresh Claude Code session with `/factory:build next`. At most
     one launch per 15 minutes; a launch that never becomes a run counts as failed (alert after 2, stop after 3).
   - the morning summary, once a day at summary_hour.
+
+The loop writes a heartbeat (~/.factory/watch-heartbeat.json) every cycle. A /factory:build run that starts while the
+heartbeat is older than 10 minutes says so on the phone and restarts the watcher (ending a hung one first).
 
 What it does with ready tasks follows the mode: manual (or `watcher off`): it only watches and alerts; assisted:
 it asks your OK; autonomous: it starts runs. Settings in ~/.factory/notify.json: summary_hour (8), launch (a command template with {dir}
@@ -34,6 +38,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -48,6 +53,7 @@ LAUNCH_GAP_MIN = 15
 REF = re.compile(r"\b((?:api|web)#\d+|[\w.-]+/[\w.-]+#\d+)\b")
 WIN_LAUNCH = 'start "factory" /D "{dir}" cmd /c claude "{prompt}"'  # /c: the console closes when the run ends
 MAX_FAILED_LAUNCHES = 3
+QUIET_MIN = 10  # a heartbeat older than this means the watcher has stopped
 
 
 def gh_json(args: list[str]):
@@ -184,14 +190,25 @@ def maybe_start(ws: dict) -> str | None:
 
 # ---------------------------------------------------------------- GitHub checks
 
+def main_workflow() -> str:
+    try:
+        cfg = json.loads(gate.CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    return (cfg.get("ci") or {}).get("slot_workflow", "ci.yml")
+
+
 def check_main(ws: dict) -> None:
+    wf = main_workflow()
     for kind, repo in repos().items():
-        runs = gh_json(["run", "list", "--repo", repo, "--branch", "main", "--limit", "1", "--json",
-                        "databaseId,status,conclusion,workflowName,url,displayTitle"])
+        # Only the CI workflow decides main's health (a scheduled scan or keepalive on main must not). The key holds
+        # updatedAt, so a re-run of the same run (same id) is read again: a red run that goes green clears the flag.
+        runs = gh_json(["run", "list", "--repo", repo, "--branch", "main", "--workflow", wf, "--limit", "1", "--json",
+                        "databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt"])
         if not runs or runs[0].get("status") != "completed":
             continue
         r = runs[0]
-        key = f"{repo}:{r['databaseId']}"
+        key = f"{repo}:{r['databaseId']}:{r.get('updatedAt', '')}"
         if ws.setdefault("main_seen", {}).get(repo) == key:
             continue
         ws["main_seen"][repo] = key
@@ -204,6 +221,8 @@ def check_main(ws: dict) -> None:
             else:
                 notify.emit("main-green", f"✅ {kind} main green: {r.get('displayTitle', '')[:80]}", url=r.get("url"))
         elif r.get("conclusion") in ("failure", "timed_out"):
+            if broken.get(repo) == r["databaseId"]:  # the same run failed again on a re-run: already alerted
+                continue
             broken[repo] = r["databaseId"]
             notify.update_state(main_broken=broken)
             notify.alert("main-broken", f"{kind} main is broken: {r.get('workflowName')} failed on "
@@ -462,6 +481,83 @@ def ensure_running() -> str:
     return f"WATCHER: started (it wasn't running).{tg}"
 
 
+def kill_tree(pid: int) -> None:
+    """Ends a process and everything it started. Best effort."""
+    if os.environ.get("FACTORY_GH_FIXTURE"):
+        with open(os.environ["FACTORY_GH_FIXTURE"] + ".calls", "a", encoding="utf-8") as f:
+            f.write(f"KILL {pid}\n")
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        else:
+            os.kill(pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def run_check(d: str, timeout: int = CHECK_TIMEOUT, argv: list[str] | None = None) -> str | None:
+    """One product's `watch check`, its output in a temporary file rather than a pipe. A pipe can stay open in a
+    process the check started (a launched run, gh, git), and then waiting for its end never returns: on Windows,
+    subprocess.run(timeout=…) kills the child but still waits for the pipe, which froze the loop (5 Dec 05:02).
+    None = the check ran past its time and its whole process tree was ended."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
+        p = subprocess.Popen(argv or [sys.executable, str(Path(__file__).with_name("gate.py")), "watch", "check"], cwd=d,
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, CLAUDE_PROJECT_DIR=d))
+        try:
+            p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p.pid)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            return None
+        out.seek(0)
+        return out.read()
+
+
+def heartbeat_path() -> Path:
+    return limits.home() / "watch-heartbeat.json"
+
+
+def beat() -> None:
+    try:
+        limits.write_json(heartbeat_path(), {"at": limits.iso(limits.now_dt()), "pid": os.getpid()})
+    except OSError:
+        pass
+
+
+def watcher_quiet_minutes() -> int | None:
+    """Minutes since the watcher's last heartbeat; None when it never ran or nothing is registered."""
+    if not limits.read_json(registry_path()).get("products"):
+        return None
+    at = limits.parse_ts(limits.read_json(heartbeat_path()).get("at"))
+    if not at:
+        return None
+    return int((limits.now_dt() - at).total_seconds() // 60)
+
+
+def revive_if_quiet() -> str | None:
+    """Called when a /factory:build run starts: a watcher that has gone quiet (hung or gone) is ended and started
+    again, and you are told. Never raises."""
+    try:
+        quiet = watcher_quiet_minutes()
+        if quiet is None or quiet < QUIET_MIN:
+            return None
+        pid = running_pid()
+        if pid:
+            kill_tree(pid)
+        started = ensure_running()
+        notify.alert("watcher", f"The watcher had been quiet for {quiet} min (since its last check); "
+                     f"{'ended it and ' if pid else ''}started it again.")
+        return f"WATCHER REVIVED: quiet {quiet} min. {started}"
+    except Exception as e:  # never stop a run over the watcher
+        return f"WATCHER CHECK FAILED: {str(e)[:120]}"
+
+
 def loop(once: bool) -> None:
     reg = limits.read_json(registry_path()).get("products", [])
     if not reg:
@@ -477,15 +573,13 @@ def loop(once: bool) -> None:
         now = time.monotonic()
         if now - last_check >= CHECK_EVERY or once:
             last_check = now
-            for d in reg:
-                try:  # never let one product's check stall the loop (Telegram, the channel, replies)
-                    p = subprocess.run([sys.executable, str(Path(__file__).with_name("gate.py")), "watch", "check"], cwd=d,
-                                       capture_output=True, text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=d),
-                                       timeout=CHECK_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    print(f"{time.strftime('%H:%M')} {Path(d).name}: check took over {CHECK_TIMEOUT}s; skipped", flush=True)
+            for d in reg:  # never let one product's check stall the loop (Telegram, the channel, replies)
+                out = run_check(d)
+                if out is None:
+                    print(f"{time.strftime('%H:%M')} {Path(d).name}: check took over {CHECK_TIMEOUT}s; ended", flush=True)
                     continue
-                print(f"{time.strftime('%H:%M')} {Path(d).name}: {p.stdout.strip()[:200] or p.stderr.strip()[:200]}", flush=True)
+                print(f"{time.strftime('%H:%M')} {Path(d).name}: {out.strip()[:200]}", flush=True)
+            beat()
         if now - last_flush >= FLUSH_EVERY or once:
             last_flush = now
             for d in reg:

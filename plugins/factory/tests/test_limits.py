@@ -126,6 +126,18 @@ def test_prediction_learns_from_tokens_and_readings():
         write_reading(fhome, "2026-11-29T12:05:00Z", 75, 7, five_reset="2026-11-29T14:00:00Z")
         out = gate(tmp, env, "2026-11-29T12:06:00Z", "limits", "check", "--task", "api#12")
         assert out.startswith("LIMITS PAUSE: 5h at 75% (+~20% for this task), limit 90%"), out
+        # a task bigger than a whole window (est 20h: ~200%) can't ever fit; it starts while the window is fresh
+        gate(tmp, env, "2026-11-29T12:06:00Z", "autonomy", "resume")
+        out = gate(tmp, env, "2026-11-29T12:06:00Z", "limits", "check", "--hours", "20")
+        assert out.startswith("LIMITS PAUSE: 5h at 75% (+~200% for this task)"), out     # not on a used window
+        gate(tmp, env, "2026-11-29T12:06:00Z", "autonomy", "resume")
+        write_reading(fhome, "2026-11-29T14:01:00Z", 8, 7, five_reset="2026-11-29T19:00:00Z")
+        out = gate(tmp, env, "2026-11-29T14:02:00Z", "limits", "check", "--hours", "20")
+        assert out.startswith("LIMITS OK: 5h 8%") and "bigger than a whole window" in out, out
+        write_reading(fhome, "2026-11-29T14:03:00Z", 25, 7, five_reset="2026-11-29T19:00:00Z")
+        gate(tmp, env, "2026-11-29T14:03:00Z", "autonomy", "resume")
+        out = gate(tmp, env, "2026-11-29T14:04:00Z", "limits", "check", "--hours", "20")
+        assert out.startswith("LIMITS PAUSE: 5h at 25% (+~200% for this task)"), out     # 20% used: not fresh
         show = gate(tmp, env, "2026-11-29T12:06:00Z", "limits", "show")
         assert "100,000 tokens per agent hour" in show and "10.00% per 100k tokens" in show, show
 
