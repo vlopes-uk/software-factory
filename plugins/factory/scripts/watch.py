@@ -480,9 +480,7 @@ def ensure_running() -> str:
     if d not in prods:
         prods.append(d)
         limits.write_json(registry_path(), reg)
-    launcher = limits.home() / "factory-gate.py"
-    if not launcher.exists():
-        launcher.write_text(LAUNCHER, encoding="utf-8", newline="\n")
+    write_launcher()  # also repoints an existing launcher at this plugin (an old one could run a stale cached copy)
     tg = "" if notify.configured() else " Telegram isn't set up, so suggestions and alerts stay in the log (`gate notify setup`)."
     pid = running_pid()
     if pid:
@@ -644,20 +642,43 @@ def cmd_add() -> None:
 
 
 LAUNCHER = r'''#!/usr/bin/env python3
-"""Runs the newest installed factory plugin's gate.py, so the logon task survives plugin updates."""
+"""Runs the factory plugin's gate.py, so the logon task survives plugin updates. A plugin read from its own folder
+(a local marketplace, edited and pulled in place) is used as it is; otherwise the newest copy Claude Code installed."""
 import glob, os, subprocess, sys
-pats = [os.path.expanduser("~/.claude/plugins/**/factory/**/scripts/gate.py")]
-found = sorted({p for pat in pats for p in glob.glob(pat, recursive=True)}, key=os.path.getmtime)
+own = __OWN__
+plugins = os.path.normcase(os.path.realpath(os.path.expanduser("~/.claude/plugins")))
+if os.path.exists(own) and not os.path.normcase(os.path.realpath(own)).startswith(plugins + os.sep):
+    found = [own]
+else:
+    pats = [os.path.expanduser("~/.claude/plugins/**/factory/**/scripts/gate.py")]
+    found = sorted({p for pat in pats for p in glob.glob(pat, recursive=True)}, key=os.path.getmtime)
 if not found:
     sys.exit("factory plugin not found under ~/.claude/plugins")
 sys.exit(subprocess.call([sys.executable, found[-1], *sys.argv[1:]]))
 '''
 
 
-def cmd_install() -> None:
+def launcher_text() -> str:
+    """The launcher, pointing at the gate.py of the plugin that wrote it."""
+    return LAUNCHER.replace("__OWN__", repr(str(Path(__file__).resolve().with_name("gate.py"))), 1)
+
+
+def write_launcher() -> Path:
+    """Writes ~/.factory/factory-gate.py when it is missing or points elsewhere. Returns its path."""
     dest = limits.home() / "factory-gate.py"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(LAUNCHER, encoding="utf-8", newline="\n")
+    text = launcher_text()
+    try:
+        current = dest.read_text(encoding="utf-8")
+    except OSError:
+        current = ""
+    if current != text:
+        dest.write_text(text, encoding="utf-8", newline="\n")
+    return dest
+
+
+def cmd_install() -> None:
+    dest = write_launcher()
     py = sys.executable.replace("pythonw", "python")
     print(f"WATCH INSTALL: wrote {dest}")
     print("Windows, start it at every logon (no admin needed), in a terminal:")
