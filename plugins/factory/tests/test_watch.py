@@ -470,3 +470,18 @@ def test_watch_check_sweeps_ci_and_alerts_a_stuck_run_once():
     gate(tmp, env, "watch", "check")
     texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
     assert sum("still waiting for a runner" in t for t in texts) == 1, texts        # alerted once per run
+
+
+def test_the_launcher_runs_this_plugin_when_it_is_read_from_its_own_folder():
+    tmp, env, fhome = product_repo()
+    gate(tmp, env, "watch", "install")
+    launcher = fhome / "factory-gate.py"
+    text = launcher.read_text()
+    assert repr(str(GATE.resolve())) in text, text                     # points at the plugin that wrote it
+    launcher.write_text("# an old launcher\n")
+    gate(tmp, env, "watch", "install")
+    assert launcher.read_text() == text                                # an old one is replaced
+    home = Path(tmp) / "home"                                          # no ~/.claude/plugins copy at all
+    p = subprocess.run([sys.executable, str(launcher), "ci", "sweep", "--dry-run"], cwd=tmp, capture_output=True,
+                       text=True, env=dict(os.environ, **env, HOME=str(home), USERPROFILE=str(home)))
+    assert p.stdout.startswith("SWEEP"), (p.stdout, p.stderr)          # ran this folder's gate.py
