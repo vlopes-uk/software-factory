@@ -10,7 +10,7 @@ Two places in Telegram (one bot, set up once with `notify setup`):
   bash scripts/gate notify test                send a test alert and a test channel line
   bash scripts/gate notify status              what is configured
   bash scripts/gate notify alert <kind> [--task <ref>] [--pr <owner/repo>#<n>] [--url <u>] <text…>
-        kinds: needs-you | blocked | ready | ci-load | main-broken | approval | paused | start | summary
+        kinds: needs-you | blocked | ready | ci-load | ci-queued | main-broken | approval | paused | start | summary
   bash scripts/gate notify event <type> [--task <ref>] [--url <u>] [--milestone] <text…>   a channel line
   bash scripts/gate notify reply <json>        (the watcher) act on a button or a typed answer
   bash scripts/gate run begin                  take the run lock (one /factory:build run at a time)
@@ -172,7 +172,7 @@ BUTTONS = {
                          if a.get("decision") else []),
     "summary": lambda a: [("Continue", "continue"), ("Pause factory", "pause")],
 }
-ICON = {"needs-you": "⚠️", "blocked": "⛔", "ready": "✅", "ci-load": "🔁", "main-broken": "🚨", "approval": "📋",
+ICON = {"needs-you": "⚠️", "blocked": "⛔", "ready": "✅", "ci-load": "🔁", "ci-queued": "⏳", "main-broken": "🚨", "approval": "📋",
         "paused": "⏸", "decide": "❔", "summary": "☀️"}
 GATE_ONLY_KINDS = ("decide", "ready")  # their buttons act: only the gate sends them, after its checks
 

@@ -58,8 +58,9 @@ Usage:
                                           your go-aheads (ok/hold are human-only; see decide.py)
   gate.py limits setup | show | check [--task <ref>] | statusline | pause <why> | resume
                                           Claude usage limits: read live, pause before them (see limits.py)
-  gate.py ci wait <repo> <pr> | fix-format <repo> <pr>
-                                          wait for a PR's CI and classify failures; fix formatting (see ci.py)
+  gate.py ci wait <repo> <pr> | fix-format <repo> <pr> | slot | sweep [--dry-run]
+                                          wait for a PR's CI and classify failures; fix formatting; CI slots;
+                                          cancel out-of-date PR runs (see ci.py)
   gate.py time start|stop <task> <dev|qa|fix> | human <task> <hours> | report [scope] | calibration | export
                                           estimates vs agent time, forecast, learning (see timelog.py)
   gate.py review <phase> [--scope CR-NNN] diff of upstream docs since this phase was approved

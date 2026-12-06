@@ -1,8 +1,8 @@
 # CI time and runner load
 
 The factory saves CI time and protects the shared runner VM in two places: the **CI slot limit**, which
-is built into the gate and needs nothing in the product repos, and four changes to each code repo's
-`ci.yml`. The templates in `templates/ci/` already have those four changes. Repos created before them
+is built into the gate and needs nothing in the product repos, and some changes to each code repo's
+`ci.yml`. The templates in `templates/ci/` already have those changes. Repos created before them
 need the steps below. Changes under `.github/` always come to you, so make them as a normal PR that
 you review.
 
@@ -49,13 +49,45 @@ How to add it to an existing repo:
 
 ## 3. Out-of-date runs
 
-Both repos already have `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`:
+Out-of-date runs cost runner time and, worse, hold CI slots, so the factory's own pushes wait behind
+them. Three things stop them: the workflow's concurrency groups, job timeouts, and the gate's sweep.
 
-- **PRs:** a new push cancels the PR's older run.
-- **`main`:** GitHub keeps only the newest waiting run per group, so a burst of merges is tested and
-  deployed once.
+**In the workflow (templates already have it):**
 
-Nothing to change.
+- **PRs:** a new push cancels the PR's running run, and so does closing or merging the PR (the
+  `closed` event joins the PR's group; in web it then only runs `close-preview`, in api nothing).
+- **`main` and `hotfix/**`:** a newer push cancels the older push's test job. Deploys have their
+  own group that never cancels a running deploy; GitHub keeps only the newest waiting one, so a burst
+  of merges is deployed once. Web's dev smoke checks run inside the deploy job, so a newer deploy
+  can't swap the version under a smoke check that is still running.
+- **Timeouts:** every job has `timeout-minutes` (tests 25–30, deploys 20, prod 30, counted from your
+  approval). Without one, a hung run holds the runner for GitHub's default 6 hours.
+
+How to add it to an existing repo (one PR per repo, as with every `.github/` change):
+
+1. **Workflow concurrency:** group on `${{ github.event.pull_request.number || github.run_id }}`
+   with `cancel-in-progress: true`. `run_id` gives each push run its own group, so push runs no
+   longer queue behind each other there; the job groups below do that instead.
+2. **api only:** add `types: [opened, synchronize, reopened, closed]` to `pull_request`, and
+   `github.event.action != 'closed'` to the `if` of `plan` and of every test job. Web already
+   listens for `closed`: just drop the `-close`/`-run` suffix from its group.
+3. **Each test job** (`unit`, `integration`, `e2e`, or `build-test`): a job-level group
+   `<repo>-<job>-${{ github.event.pull_request.number || github.ref }}` with
+   `cancel-in-progress: true`, and `timeout-minutes` at about 1.5× its normal time. Keep
+   `wake-runner` as it is: it is short, and the VM must still wake for the newest run.
+4. **Each deploy job:** a job-level group `<repo>-deploy-dev` (`-prod` for prod, the PR number for
+   previews) with `cancel-in-progress: false`, plus `timeout-minutes`. If web's smoke checks are a
+   separate job after the deploy, move their steps into the deploy job, as in the template.
+5. Required checks keep their job names, so branch protection needs no change.
+
+**In the gate (nothing to install): `gate ci sweep`.** The watcher runs it every check, and `gate
+ci slot` runs it whenever the slots are full. It cancels `pull_request` runs whose PR has a newer
+commit, or that started before the PR was merged or closed, and posts a 🧹 line for each in the
+channel. A run queued longer than `ci.queued_alert_min` (default 30) is not cancelled, it is still
+needed, but you get one ⏳ alert, since it usually means the runner VM didn't wake. It never
+touches `main`, hotfix, release or manual runs, or a PR's run for its current commit. Try it with
+`gate ci sweep --dry-run`; turn it off with `"ci": {"sweep": false}`. It catches what the
+workflow can't: repos not yet updated, and runs that started before a concurrency change.
 
 ## 4. Workers sized to the VM
 

@@ -237,3 +237,76 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+SWEEP_RUNS = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status,event,headBranch,headSha,createdAt,url"
+OPEN_PRS = "pr list --repo me/bk-{} --state open --limit 100 --json number,headRefName,headRefOid"
+CLOSED_PRS = "pr list --repo me/bk-{} --state closed --limit 30 --json number,headRefName,closedAt,mergedAt"
+
+
+def sweep_run(rid, status, event, branch, sha, created="2026-12-06T10:00:00Z"):
+    return {"databaseId": rid, "status": status, "event": event, "headBranch": branch, "headSha": sha,
+            "createdAt": created, "url": f"https://github.com/x/actions/runs/{rid}"}
+
+
+def sweep_cmd(tmp, env, *extra):
+    return subprocess.run([sys.executable, str(GATE), "ci", "sweep", *extra], cwd=tmp, capture_output=True,
+                          text=True, env=env).stdout
+
+
+def test_sweep_cancels_only_out_of_date_pr_runs():
+    import datetime as dt
+    long_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    just_now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    api_runs = [
+        sweep_run(1, "in_progress", "pull_request", "factory/t-02", "old1"),       # superseded by a newer push
+        sweep_run(2, "in_progress", "pull_request", "factory/t-02", "new2"),       # the PR's current commit: keep
+        sweep_run(3, "queued", "pull_request", "factory/t-03", "m3"),              # PR merged after it started
+        sweep_run(4, "in_progress", "push", "main", "x4"),                          # main: never touched
+        sweep_run(5, "completed", "pull_request", "factory/t-09", "z5"),           # finished: ignored
+        sweep_run(6, "in_progress", "pull_request", "factory/t-04", "c6", created="2026-12-06T12:00:00Z"),
+                                                                                    # the close's own run: keep
+        sweep_run(7, "queued", "release", "v1.2.0", "r7", created=long_ago),       # stuck: reported, kept
+        sweep_run(8, "in_progress", "pull_request", "someone/else", "h8"),         # no PR found: keep
+    ]
+    fx = {SWEEP_RUNS.format("api"): api_runs, SWEEP_RUNS.format("web"): [],
+          OPEN_PRS.format("api"): [{"number": 40, "headRefName": "factory/t-02", "headRefOid": "new2"}],
+          CLOSED_PRS.format("api"): [
+              {"number": 41, "headRefName": "factory/t-03", "closedAt": "2026-12-06T11:00:00Z", "mergedAt": "2026-12-06T11:00:00Z"},
+              {"number": 42, "headRefName": "factory/t-04", "closedAt": "2026-12-06T11:30:00Z", "mergedAt": None}],
+          "run cancel 1 --repo me/bk-api": "", "run cancel 3 --repo me/bk-api": ""}
+    tmp, env = repo_with(fx)
+    out = sweep_cmd(tmp, env).splitlines()
+    assert out[0] == "SWEEP CANCELLED api run 1: superseded (PR #40 is at new2)", out
+    assert out[1] == "SWEEP CANCELLED api run 3: PR #41 merged", out
+    assert out[2].startswith("SWEEP QUEUED api run 7: queued 45m, is the runner up? https://"), out
+    assert len(out) == 3, out
+    dry = sweep_cmd(tmp, env, "--dry-run")
+    assert "SWEEP WOULD CANCEL api run 1" in dry and "SWEEP CANCELLED" not in dry, dry
+    # nothing out of date, and a queued run that is still young
+    tmp, env = repo_with({SWEEP_RUNS.format("api"): [sweep_run(2, "queued", "push", "main", "a", created=just_now)],
+                          SWEEP_RUNS.format("web"): []})
+    assert sweep_cmd(tmp, env).strip() == "SWEEP: nothing to cancel"
+    # off by config; gh failing reports and cancels nothing
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["ci"] = {"sweep": False}
+    cfgp.write_text(json.dumps(cfg))
+    assert sweep_cmd(tmp, env).strip() == "SWEEP: nothing to cancel"
+    tmp, env = repo_with({})
+    assert sweep_cmd(tmp, env).startswith("SWEEP UNAVAILABLE")
+
+
+def test_a_full_slot_sweeps_first():
+    busy = [{"databaseId": 1, "status": "in_progress"}, {"databaseId": 2, "status": "in_progress"}]
+    after = [{"databaseId": 1, "status": "cancelled"}, {"databaseId": 2, "status": "in_progress"}]
+    fx = {RUNS.format("api"): {"seq": [busy, after]}, RUNS.format("web"): [],
+          SWEEP_RUNS.format("api"): [sweep_run(1, "in_progress", "pull_request", "factory/t-02", "old"),
+                                     sweep_run(2, "in_progress", "pull_request", "factory/t-03", "cur")],
+          SWEEP_RUNS.format("web"): [],
+          OPEN_PRS.format("api"): [{"number": 40, "headRefName": "factory/t-02", "headRefOid": "new"},
+                                   {"number": 43, "headRefName": "factory/t-03", "headRefOid": "cur"}],
+          "run cancel 1 --repo me/bk-api": ""}
+    tmp, env = repo_with(fx)
+    out = slot(tmp, env, "--max-wait", "0s")
+    assert out.startswith("CI SLOT FREE (1/2; cancelled 1 out-of-date run(s))"), out
