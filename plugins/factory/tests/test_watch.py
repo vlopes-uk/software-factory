@@ -141,7 +141,7 @@ def test_watch_check_main_merged_blocked():
     cfg["autonomy"] = {"preset": "manual"}                                 # manual: the watcher starts no runs
     cfgp.write_text(json.dumps(cfg))
     out = gate(tmp, env, "watch", "check")
-    assert out.startswith("WATCH CHECK: main, merged, blocked"), out
+    assert out.startswith("WATCH CHECK: main, merged, blocked, sweep failed"), out   # no sweep fixture here
     texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
     assert any("api main is broken" in t for t in texts) and any("Which sort order?" in t for t in texts), texts
     assert json.loads((fhome / "run-state-bk-product.json").read_text())["main_broken"] == {R: 1}
@@ -435,3 +435,38 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_watch_check_sweeps_ci_and_alerts_a_stuck_run_once():
+    import datetime as dt
+    long_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=50)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    runs = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status,event,headBranch,headSha,createdAt,url"
+    gh = {f"run list --repo {r} --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,workflowName,url,displayTitle,updatedAt": []
+          for r in (R, "me/bk-web")}
+    gh.update({f"pr list --repo {r} --state merged --limit 10 --json number,title,url": [] for r in (R, "me/bk-web")})
+    gh.update({f"issue list --repo {r} --label factory:blocked --state open --json number,title,url,comments": []
+               for r in (R, "me/bk-web")})
+    gh.update({runs.format("api"): [
+                   {"databaseId": 9, "status": "in_progress", "event": "pull_request", "headBranch": "factory/t-02",
+                    "headSha": "old", "createdAt": "2026-12-06T10:00:00Z", "url": "https://x/9"},
+                   {"databaseId": 10, "status": "queued", "event": "push", "headBranch": "main",
+                    "headSha": "m", "createdAt": long_ago, "url": "https://x/10"}],
+               runs.format("web"): [],
+               "pr list --repo me/bk-api --state open --limit 100 --json number,headRefName,headRefOid":
+                   [{"number": 40, "headRefName": "factory/t-02", "headRefOid": "new"}],
+               "run cancel 9 --repo me/bk-api": ""})
+    tmp, env, fhome = product_repo(gh)
+    cfgp = Path(tmp) / ".factory/config.json"
+    cfg = json.loads(cfgp.read_text())
+    cfg["autonomy"] = {"preset": "manual"}
+    cfgp.write_text(json.dumps(cfg))
+    out = gate(tmp, env, "watch", "check")
+    assert out.startswith("WATCH CHECK: main, merged, blocked, sweep"), out
+    assert "sweep failed" not in out, out
+    ev = (fhome / "events-bk-product.jsonl").read_text()
+    assert "cancelled api run 9: superseded (PR #40 is at new)" in ev, ev
+    texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
+    assert sum("still waiting for a runner" in t and "run 10" in t for t in texts) == 1, texts
+    gate(tmp, env, "watch", "check")
+    texts = [c["params"]["text"] for c in calls(tmp, "sendMessage")]
+    assert sum("still waiting for a runner" in t for t in texts) == 1, texts        # alerted once per run

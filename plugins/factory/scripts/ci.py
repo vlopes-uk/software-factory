@@ -30,11 +30,22 @@ once, and fix formatting by script. Run through the gate wrapper:
           CI SLOT UNKNOWN: <reason>             gh failed: push anyway
         For an hour after a load failure the limit is 1 (`load_cooldown_min` in the ci config).
         Developers run it right before the push that starts CI; fix-format and load re-runs use it too.
+        When the slots are full it first runs the sweep below, so out-of-date runs never hold a slot.
+  bash scripts/gate ci sweep [--dry-run]
+        Cancels CI runs nobody needs any more, in the api and web repos (`ci.slot_workflow` only), and
+        prints one line per run, or `SWEEP: nothing to cancel`:
+          SWEEP CANCELLED <kind> run <id>: superseded (PR #n is at <sha>)   a newer push to the PR exists
+          SWEEP CANCELLED <kind> run <id>: PR #n merged|closed              started before the PR was closed
+          SWEEP QUEUED <kind> run <id>: queued <m>m, is the runner up? <url> not cancelled: it is still needed
+          SWEEP UNAVAILABLE: <reason>                                       gh failed; nothing was cancelled
+        Only pull_request runs are ever cancelled: never main, hotfix, release or manual runs, and never a
+        PR's run for its current commit. The watcher runs it every check. Off with "ci": {"sweep": false};
+        the queued warning's age is `queued_alert_min` (default 30).
 
 <repo> is api | web | owner/repo. Test jobs are every check except wake-runner, deploy, smoke and
 close-preview jobs. Formatter commands can be overridden per repo kind in .factory/config.json:
   "ci": {"format_fix": {"api": ["dotnet format -v q"]}, "format_check": {"api": ["..."]},
-         "slot_workflow": "ci.yml", "load_cooldown_min": 60}
+         "slot_workflow": "ci.yml", "load_cooldown_min": 60, "sweep": true, "queued_alert_min": 30}
 
 Testing: FACTORY_GH_FIXTURE=<json> with {"gh": {"<gh args joined by spaces>": <stdout or JSON, or
 {"seq": [responses used in turn, the last one repeating]}>}}; FACTORY_CI_POLL=<seconds between polls>.
@@ -184,12 +195,97 @@ def reserve() -> None:
         pass
 
 
+# ---------------------------------------------------------------- sweep
+
+SWEEP_FIELDS = "databaseId,status,event,headBranch,headSha,createdAt,url"
+
+
+def _age_min(iso: str) -> int:
+    import datetime as _dt
+    try:
+        t = _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    return int((_dt.datetime.now(_dt.timezone.utc) - t).total_seconds() // 60)
+
+
+def sweep(cfg: dict, dry: bool = False) -> list[str]:
+    """Cancels the pull_request CI runs nobody needs: a newer push to the PR exists, or the PR was merged or
+    closed after the run started. Reports (never cancels) runs queued longer than `queued_alert_min`.
+    Raises RuntimeError when gh fails before anything was decided."""
+    cc = cfg.get("ci") or {}
+    if cc.get("sweep") is False:
+        return []
+    wf = cc.get("slot_workflow", "ci.yml")
+    queued_alert = int(cc.get("queued_alert_min", 30))
+    lines = []
+    for kind in ("api", "web"):
+        repo = (cfg.get("repos", {}).get(kind) or {}).get("github")
+        if not repo:
+            continue
+        runs = json.loads(gh(["run", "list", "--repo", repo, "--workflow", wf, "--limit", "30",
+                              "--json", SWEEP_FIELDS]) or "[]")
+        active = [r for r in runs if str(r.get("status", "")).lower() in ACTIVE]
+        if not active:
+            continue
+        open_prs = closed_prs = None
+        for r in active:
+            why = None
+            if r.get("event") == "pull_request":
+                if open_prs is None:
+                    open_prs = {p["headRefName"]: p for p in json.loads(gh(
+                        ["pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+                         "--json", "number,headRefName,headRefOid"]) or "[]")}
+                branch = r.get("headBranch", "")
+                op = open_prs.get(branch)
+                if op:
+                    if op.get("headRefOid") and r.get("headSha") and op["headRefOid"] != r["headSha"]:
+                        why = f"superseded (PR #{op['number']} is at {op['headRefOid'][:7]})"
+                else:
+                    if closed_prs is None:
+                        closed_prs = {}
+                        for p in json.loads(gh(["pr", "list", "--repo", repo, "--state", "closed", "--limit", "30",
+                                                "--json", "number,headRefName,closedAt,mergedAt"]) or "[]"):
+                            closed_prs.setdefault(p["headRefName"], p)  # newest first: keep the latest PR per branch
+                    cp = closed_prs.get(branch)
+                    # The run the close itself starts (web's close-preview) is created after closedAt: keep it.
+                    if cp and cp.get("closedAt") and str(r.get("createdAt", "")) < str(cp["closedAt"]):
+                        why = f"PR #{cp['number']} {'merged' if cp.get('mergedAt') else 'closed'}"
+            if why:
+                rid = r["databaseId"]
+                if dry:
+                    lines.append(f"SWEEP WOULD CANCEL {kind} run {rid}: {why}")
+                    continue
+                try:
+                    gh(["run", "cancel", str(rid), "--repo", repo])
+                    lines.append(f"SWEEP CANCELLED {kind} run {rid}: {why}")
+                except RuntimeError as e:  # it finished in the meantime, most likely
+                    lines.append(f"SWEEP SKIPPED {kind} run {rid}: {why}; cancel failed ({str(e)[:80]})")
+            elif str(r.get("status", "")).lower() == "queued" and _age_min(r.get("createdAt", "")) >= queued_alert:
+                lines.append(f"SWEEP QUEUED {kind} run {r['databaseId']}: queued {_age_min(r['createdAt'])}m, "
+                             f"is the runner up? {r.get('url', '')}".rstrip())
+    return lines
+
+
+def _sweep_quietly(cfg: dict) -> int:
+    """For the slot checks: sweep, never fail. Returns how many runs it cancelled."""
+    try:
+        return sum(1 for l in sweep(cfg) if l.startswith("SWEEP CANCELLED"))
+    except (RuntimeError, ValueError, KeyError, OSError):
+        return 0
+
+
+def cmd_sweep(dry: bool) -> None:
+    lines = sweep(config(), dry)
+    print("\n".join(l for l in lines) if lines else "SWEEP: nothing to cancel")
+
+
 def slot_free() -> bool:
     """For the factory's own pushes and re-runs: True when a slot is free (and reserves it). Fails open."""
     try:
         cfg = config()
         limit, _ = slot_limit(cfg)
-        if active_runs(cfg) < limit:
+        if active_runs(cfg) < limit or (_sweep_quietly(cfg) and active_runs(cfg) < limit):
             reserve()
             return True
         return False
@@ -206,12 +302,16 @@ def cmd_slot(max_wait: int) -> None:
     while True:
         try:
             n = active_runs(cfg)
+            swept = _sweep_quietly(cfg) if n >= limit else 0
+            if swept:
+                n = active_runs(cfg)
         except (RuntimeError, ValueError) as e:
             print(f"CI SLOT UNKNOWN: {e}. Push anyway.")
             return
         if n < limit:
             reserve()
-            print(f"CI SLOT FREE ({n}/{limit}{note}). Push now.")
+            extra = f"; cancelled {swept} out-of-date run(s)" if swept else ""
+            print(f"CI SLOT FREE ({n}/{limit}{note}{extra}). Push now.")
             return
         waited = time.monotonic() - start
         if waited + poll >= max_wait:
@@ -531,6 +631,9 @@ def cmd(args: list[str]) -> None:
     sub = args[0].lower() if args else ""
     pos = [a for a in args[1:] if not a.startswith("--")]
     try:
+        if sub == "sweep":
+            cmd_sweep("--dry-run" in args)
+            return
         if sub == "slot":
             mw = args[args.index("--max-wait") + 1] if "--max-wait" in args and args.index("--max-wait") + 1 < len(args) else None
             cmd_slot(parse_duration(mw, 540))
@@ -545,7 +648,7 @@ def cmd(args: list[str]) -> None:
         else:
             cmd_fix_format(repo, pr)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as e:
-        label = {"wait": "CI UNAVAILABLE", "slot": "CI SLOT UNKNOWN"}.get(sub, "FIX-FORMAT FAILED")
+        label = {"wait": "CI UNAVAILABLE", "slot": "CI SLOT UNKNOWN", "sweep": "SWEEP UNAVAILABLE"}.get(sub, "FIX-FORMAT FAILED")
         print(f"{label}: {e}")
 
 

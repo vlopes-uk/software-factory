@@ -2,6 +2,7 @@
 name: api-ci
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]   # closed: only cancels the PR's running run (no job runs)
   push:
     branches: [main, 'hotfix/**']   # hotfix/**: build-test only (/factory:hotfix); deploys stay main/release
   release:
@@ -9,18 +10,21 @@ on:
 permissions:
   contents: read
   id-token: write        # OIDC to Azure (deploy job)
-# A new push to a PR cancels its older run. On main a newer push replaces the one still waiting (GitHub keeps one pending
-# run per group), so a burst of merges is tested and deployed once, as the newest commit; a running deploy is never cut off.
+# Out-of-date runs are cancelled; deploys never are.
+#   PR: a new push, or closing/merging the PR, cancels the PR's running run.
+#   main / hotfix/**: a newer push cancels the older push's build-test (job-level group below). Deploys queue in their
+#   own group that never cancels a running deploy; GitHub keeps only the newest waiting one, so a burst of merges is
+#   deployed once, as the newest commit. Push runs get a unique workflow group (run_id), so they never wait for each other.
 concurrency:
-  group: api-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: api-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   # Decides whether the tests need to run (no tokens, ~20 s on GitHub's machines). Never fails: on any doubt it says "test".
   #   pull request: a docs-only change (*.md, docs/) skips the tests.
   #   push to main: a docs-only commit, or a squash merge whose file tree is exactly the tree a test job of its PR tested
   #   and passed (each test job leaves a `tested-tree <tree>` notice), skips them. Deploys and smoke checks still run.
   plan:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions: { contents: read, checks: read, pull-requests: read }
@@ -63,8 +67,12 @@ jobs:
 
   build-test:
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'release' }}
+    if: ${{ !cancelled() && github.event_name != 'release' && github.event.action != 'closed' }}
     runs-on: ubuntu-latest   # or your self-hosted runner labels
+    timeout-minutes: 25      # a hung test run must not hold the runner (and a CI slot) for GitHub's default 6 hours
+    concurrency:
+      group: api-build-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -92,7 +100,11 @@ jobs:
     if: ${{ !cancelled() && needs.build-test.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     needs: build-test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: dev
+    concurrency:             # never cancels a running deploy; its smoke check runs in this job
+      group: api-deploy-dev
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: azure/login@v2
@@ -124,7 +136,11 @@ jobs:
   deploy-prod:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    timeout-minutes: 30      # counts from the approval, not while it waits for you
     environment: prod        # required reviewer = the human; configured by /factory:devops setup
+    concurrency:
+      group: api-deploy-prod
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with: { ref: "${{ github.event.release.tag_name }}" }

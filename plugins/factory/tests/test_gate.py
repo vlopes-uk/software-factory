@@ -412,7 +412,18 @@ def test_ci_templates_are_valid_and_verify_versions():
         steps = " ".join(str(st) for st in wf["jobs"][prod_job]["steps"])
         assert "github.event.release.tag_name" in steps and "EXPECTED" in steps, name
     web = yaml.safe_load((PLUGIN / "templates/ci/web-ci.yml").read_text(encoding="utf-8"))
-    assert "@smoke" in str(web["jobs"]["deploy-prod"]["steps"]) and "@smoke" in str(web["jobs"]["smoke-dev"]["steps"])
+    assert "@smoke" in str(web["jobs"]["deploy-prod"]["steps"]) and "@smoke" in str(web["jobs"]["deploy"]["steps"])
+    # Out-of-date runs: PR runs cancel (closing the PR too), test jobs cancel, deploys never; every job has a timeout.
+    for name in ("api-ci.yml", "web-ci.yml"):
+        wf = yaml.safe_load((PLUGIN / "templates" / "ci" / name).read_text(encoding="utf-8"))
+        on = wf.get("on", wf.get(True))
+        assert "closed" in on["pull_request"]["types"], name
+        assert wf["concurrency"]["cancel-in-progress"] is True and "github.run_id" in wf["concurrency"]["group"], name
+        assert wf["jobs"]["build-test"]["concurrency"]["cancel-in-progress"] is True, name
+        for job, spec in wf["jobs"].items():
+            assert "timeout-minutes" in spec, (name, job)
+            if "deploy" in job:
+                assert spec["concurrency"]["cancel-in-progress"] is False, (name, job)
 
 
 def test_windows_python_launcher_and_encoding():

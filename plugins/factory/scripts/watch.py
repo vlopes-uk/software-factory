@@ -14,6 +14,8 @@ What one product check does:
     "main broken" (once per run). Green: a channel line.
   - merged PRs: a channel line each.
   - blocked tasks (label factory:blocked): alert with the developer's question; reply to answer it.
+  - CI sweep (`gate ci sweep`): cancels PR runs that a newer push or the PR's merge made pointless (a channel
+    line each), and alerts once per run that has waited in the queue too long (the runner may be down).
   - the run lock: a run whose heartbeat is older than 30 minutes, with no agent timer of that run running
     (for at most 3 hours), is cleared.
   - starting runs: when no run is working, the factory isn't paused (limits or your Pause), a task is ready
@@ -258,6 +260,24 @@ def check_blocked(ws: dict) -> None:
                          task=f"{repo}#{i['number']}", url=i.get("url"), extra={"issue": f"{repo}#{i['number']}"})
 
 
+def check_sweep(ws: dict) -> None:
+    import ci
+    alerted = ws.setdefault("queued_alerted", [])
+    for line in ci.sweep(ci.config()):
+        if line.startswith("SWEEP CANCELLED"):
+            notify.emit("ci-sweep", "🧹 " + line[len("SWEEP "):].replace("CANCELLED", "cancelled", 1))
+        elif line.startswith("SWEEP QUEUED"):
+            rid = line.split(" run ", 1)[1].split(":", 1)[0]
+            if rid not in alerted:
+                alerted.append(rid)
+                last = line.rsplit(" ", 1)[-1]
+                url = last if last.startswith("http") else None
+                text = line[len("SWEEP QUEUED "):]
+                notify.alert("ci-queued", "A CI run is still waiting for a runner: " + (text[:-len(last)].rstrip() if url else text),
+                             url=url)
+    ws["queued_alerted"] = alerted[-50:]
+
+
 def check_lock() -> None:
     st = notify.run_state()
     if st.get("run") and not notify.run_alive():
@@ -304,7 +324,7 @@ def morning_summary(ws: dict) -> None:
 def cmd_check() -> None:
     ws = limits.read_json(wstate_path())
     done = []
-    for name, fn in (("main", check_main), ("merged", check_merged), ("blocked", check_blocked)):
+    for name, fn in (("main", check_main), ("merged", check_merged), ("blocked", check_blocked), ("sweep", check_sweep)):
         try:
             fn(ws)
             done.append(name)
