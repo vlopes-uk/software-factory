@@ -62,6 +62,12 @@ cd ~/code/myapp-product && claude
 # manual: /factory:qa pr api#2, then you merge on GitHub
 ```
 
+## Interviews and concerns for the approver
+
+- **Grilling.** The PO, the Architect, the UI Designer and the Explorer interview you **one question at a time**, each with a recommended answer you can take with "ok". They ask the decisions others depend on first, read the docs and code instead of asking, show a numbered decision log every few answers, and stop when every decision is made (or when you say "draft it"). A change request is grilled only about that feature; one promoted from an exploration only about what its findings and PoC leave open. Review mode doesn't interview.
+- **Self-grill.** Before you see a draft, every role questions it itself: contradictions, untestable criteria, missing error/empty/permission states, unstated assumptions, what could break, rejected options. It fixes what it can.
+- **Concerns for the approver.** What needs your decision goes in the document's last section (at most 5, each with a suggested decision). The hand-off shows them first, the phone alert lists them (`gate concerns <phase> [--scope CR-NNN] --alert`, or `gate concerns EXP-NNN --alert`), and `/factory:approve` prints them again and records how many were open. They never block an approval.
+
 ## Choosing what gets built
 
 ```text
@@ -289,7 +295,7 @@ Use an exploration when you have an idea but don't know whether the app can do i
 
 ```text
 /factory:explore new Offline mode for patients   # creates EXP-001 and starts the discussion
-#   the Explorer reads the PRD, architecture, contract and code maps, asks up to 4 questions,
+#   the Explorer reads the PRD, architecture, contract and code maps, grills you one question at a time,
 #   researches options and writes FINDINGS.md: feasibility, 2-4 approaches, a recommendation,
 #   and what a PoC must prove. You pick one; it records "Chosen approach:".
 /factory:approve EXP-001 approach
@@ -355,6 +361,7 @@ Use an exploration when you have an idea but don't know whether the app can do i
   - your answers and controls: `gate decide ok|hold`, the mode and its settings, `resume`, `/factory:setup`, however the gate is invoked
   - writes to `~/.factory` (limits, run state, pauses, decisions, Telegram), by the shell or by Write/Edit
 - If you edit an approved doc, that phase becomes `changed`. Re-approving it marks every downstream phase `stale`. Both states block the phases that depend on them.
+- `/factory:approve` prints the document's open *Concerns for the approver* and records their count in the approval; concerns never block it.
 - `/factory:approve` works only for you, because its `!` injection runs outside the tool pipeline and the skill has `disable-model-invocation: true`.
 - For team use, add GitHub branch protection plus a CODEOWNERS entry on `docs/factory/` and `.factory/`, so approvals are also reviewed in PRs.
 

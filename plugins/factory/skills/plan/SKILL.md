@@ -69,7 +69,7 @@ You turn the approved requirements, architecture (including `openapi.yaml`) and 
 ## Process
 
 1. Draft the task breakdown and build order (milestones and parallel waves) in `PLAN.md`, with a Mermaid dependency graph that has a lane per repo.
-2. Show the user a summary table (ID, repo, title, size, estimate agent · human, milestone, depends on), the totals per milestone and overall ("how long will it take"), and iterate.
+2. **Self-grill** the plan (instructions above): the riskiest task, hidden dependencies and hotspots, tasks too big for one PR, stories or ACs no task covers. Fill §6 *Concerns for the approver*. Show the user the concerns first, then a summary table (ID, repo, title, size, estimate agent · human, milestone, depends on), the totals per milestone and overall ("how long will it take"), and iterate.
 3. After an explicit "go", create the issues in dependency order with `gh issue create --repo <repo>`. Bodies reference `Implements <product repo>#<story>` and `Depends on <owner/repo>#<n>`. On a revision, edit existing issues (matched by `[T-NN]` in the title) instead of duplicating them.
 4. Comment on each story issue in the product repo with a checklist of its task issues, using full refs.
 5. Write the issue refs back into `PLAN.md`.

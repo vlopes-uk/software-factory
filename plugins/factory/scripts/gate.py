@@ -48,6 +48,8 @@ Usage:
                                           the watcher: control loop between runs (see watch.py)
   gate.py context <po|architect|design|plan|qa|devops> [input]
                                           a role skill's context: gate, config and the instructions that apply
+  gate.py concerns <phase> [--scope CR-NNN] [--alert] | concerns EXP-NNN [--alert]
+                                          a document's "Concerns for the approver" (--alert: the phone hand-off)
   gate.py prompt dev <task> [--mode fix|rebase|backport] | qa <pr> | merge-review <pr>
                                           the exact Agent prompt for a dispatch (see prompts.py)
   gate.py labels ensure [cr:CR-NNN <title>]
@@ -743,6 +745,98 @@ def explore_show(state: dict, eid: str) -> None:
     print("Next: " + exp_next(eid, state))
 
 
+# ---------------------------------------------------------------- concerns for the approver
+
+CONCERNS_HEAD = re.compile(r"^##\s+(?:\d+\.\s*)?Concerns for the approver\b", re.I)
+CONCERN_ITEM = re.compile(r"^\s{0,3}(?:[-*]|\d+[.)])\s+(.+)$")
+CONCERN_PLACEHOLDER = "<assumption or risk>"
+# The documents a phase's concerns are read from (main and CR folders use the same names, except the PO's).
+CONCERN_FILES = {"requirements": ["PRD.md", "REQUIREMENTS.md"], "architecture": ["ARCHITECTURE.md", "OPERATIONS.md"],
+                 "design": ["UI-SPEC.md"], "planning": ["PLAN.md"], "test-plan": ["TEST-PLAN.md"]}
+
+
+def concerns_in(path: Path) -> list[str] | None:
+    """The items of a document's 'Concerns for the approver' section; None when it has no such section.
+    'None.' and the template's placeholder line count as no items."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    found, items, fence = False, [], False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        if fence:
+            continue
+        if CONCERNS_HEAD.match(line):
+            found = True
+            continue
+        if found and line.startswith("#"):
+            break
+        if found:
+            m = CONCERN_ITEM.match(line)
+            if m and CONCERN_PLACEHOLDER not in m.group(1):
+                items.append(m.group(1).strip())
+            elif items and line.startswith("  ") and line.strip():  # wrapped continuation of the last item
+                items[-1] += " " + line.strip()
+    return items if found else None
+
+
+def phase_concerns(phase: str, scope, state: dict) -> list[tuple[str, list[str] | None]]:
+    """(document, concerns) for each of the phase's documents that exists."""
+    d = phase_dir(phase, scope, state)
+    return [(rel(d / n), concerns_in(d / n)) for n in CONCERN_FILES.get(phase, []) if (d / n).is_file()]
+
+
+def print_concerns(docs: list[tuple[str, list[str] | None]], intro: str) -> int:
+    """Print the concerns; returns how many there are."""
+    total = sum(len(c or []) for _, c in docs)
+    print(f"{intro}: {total} open concern(s)." if total else f"{intro}: no open concerns.")
+    for name, items in docs:
+        if items is None:
+            print(f"  ({name} has no 'Concerns for the approver' section)")
+        for i, c in enumerate(items or [], 1):
+            print(f"  {i}. {c}" + (f"  [{Path(name).name}]" if len(docs) > 1 else ""))
+    return total
+
+
+def cmd_concerns(args: list[str]) -> None:
+    state = load()
+    require_init(state)
+    alert = "--alert" in args
+    words = [a for a in args if a != "--alert"]
+    eid = next((norm_exp(w) for w in words if norm_exp(w)), None)
+    if eid:
+        f = exp_dir(eid, state) / "FINDINGS.md"
+        docs = [(rel(f), concerns_in(f))] if f.is_file() else []
+        what, approve_cmd = f"{eid} approach", f"/factory:approve {eid} approach"
+    else:
+        scope = MAIN
+        if "--scope" in words:
+            i = words.index("--scope")
+            scope = norm_scope(words[i + 1] if i + 1 < len(words) else None)
+            words = words[:i] + words[i + 2:]
+        if len(words) != 1 or words[0] not in DOC_PHASES:
+            print(f"Usage: gate.py concerns <{'|'.join(DOC_PHASES)}> [--scope CR-NNN] [--alert] | "
+                  "concerns EXP-NNN [--alert]")
+            sys.exit(2)
+        if scope is not MAIN:
+            cr(state, scope)
+        docs = phase_concerns(words[0], scope, state)
+        what = f"{label(scope)} {words[0]}" if scope is not MAIN else words[0]
+        approve_cmd = f"/factory:approve {scope + ' ' if scope is not MAIN else ''}{words[0]}"
+    if not docs:
+        print(f"CONCERNS: no document for {what} yet.")
+    items = [c for _, cs in docs for c in (cs or [])]
+    print_concerns(docs, f"CONCERNS {what}")
+    if alert:
+        import notify
+        text = f"{what} is ready for {approve_cmd}"
+        if items:
+            text += f"\nConcerns for you ({len(items)}):\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(items, 1))
+        print(notify.alert("approval", text))
+
+
 def explore_new(state: dict, title: str) -> None:
     exps = state.setdefault("explorations", {})
     n = 1 + max([int(k.split("-")[1]) for k in exps] or [0])
@@ -753,6 +847,19 @@ def explore_new(state: dict, title: str) -> None:
     (EXPLORATIONS / folder).mkdir(parents=True, exist_ok=True)
     print(f"CREATED {eid}: '{title}' at docs/factory/explorations/{folder}/")
     print(f"Next: /factory:explore {eid} (discuss the options; the Explorer writes FINDINGS.md)")
+    print_explore_discuss_rules()
+
+
+EXPLORE_GRILL_SCOPE = ("only what the idea leaves open: the outcome the user wants, who uses it, hard constraints "
+                       "(budget, deadline, platforms, data) and what 'good enough' looks like. Skip what the input "
+                       "already says. After FINDINGS.md is written, the decision is which approach.")
+
+
+def print_explore_discuss_rules() -> None:
+    print()
+    print(instructions("grilling", grill_scope=EXPLORE_GRILL_SCOPE))
+    print()
+    print(instructions("self-grill"))
 
 
 def explore_check(state: dict, phase: str, eid: str, soft: bool) -> None:
@@ -848,6 +955,8 @@ def cmd_exp_approve(phase: str, eid: str) -> None:
     print(f"APPROVED: {eid} '{phase}' ({len(files)} files hashed).")
     if phase == "approach":
         print(f"  Chosen approach: {chosen_approach(eid, state)}")
+        f = d / "FINDINGS.md"
+        print_concerns([(rel(f), concerns_in(f))], "  Approved with")
         if exp_status("poc", eid, state) == "stale":
             print(f"Now stale: {eid} poc (re-check the PoC against the new approach, then re-approve it).")
     nxt = exp_next(eid, state)
@@ -871,6 +980,9 @@ def cmd_explore(args: list[str]) -> None:
             explore_reject(state, words[1:])
         elif ids:
             explore_show(state, ids[0])
+            rest = [w.lower() for w in words if not norm_exp(w)]
+            if exp(state, ids[0])["status"] == "open" and rest[:1] not in (["poc"], ["promote"]):
+                print_explore_discuss_rules()
         else:
             explore_list(state)
     elif sub == "list":
@@ -1144,6 +1256,30 @@ def instructions(name: str, **subs) -> str:
     return text.rstrip()
 
 
+GRILL_ROLES = ("po", "architect", "design")
+
+
+def grill_scope(role: str, scope, state: dict) -> str:
+    """What this role's grilling interview covers, for this scope."""
+    if role == "po":
+        if scope is MAIN:
+            return ("the whole product: the problem and who has it (personas) and why now, goals and measurable "
+                    "success metrics, the core journeys, v1 scope and explicitly what is out, constraints (deadlines, "
+                    "compliance, integrations, platforms), and non-functional expectations from the user's view.")
+        c = (state.get("changes") or {}).get(scope) or {}
+        if c.get("exploration"):
+            return (f"only what {c['exploration']}'s FINDINGS.md and POC-REPORT.md leave open for this feature "
+                    "(often the acceptance criteria, edge cases and priorities). Don't re-ask what they settle.")
+        return ("only this feature: who it is for and why, what changes in the journeys, what is in and out, "
+                "its acceptance criteria and priorities, and how it affects existing stories.")
+    if role == "architect":
+        return ("only what the PRD and the stack profile don't settle: expected load and data volume, who signs in "
+                "and how, budget and subscription constraints, integrations, then each per-project decision "
+                "(database, API hosting, auth, …) offered as 2 or 3 options with your recommendation.")
+    return ("brand (colours, fonts, logo), platforms and breakpoints, tone and reference products, then the screen "
+            "inventory and the navigation model.")
+
+
 def cmd_context(role: str, words: list[str]) -> None:
     """Everything a role skill needs before it starts, in short form, plus only the shared instructions
     that apply to this run (review mode, change-request mode). Replaces the separate check/config/status
@@ -1201,10 +1337,17 @@ def cmd_context(role: str, words: list[str]) -> None:
                 scope_flag=f" --scope {scope}" if cr else "", approve_cmd=approve_cmd)
     print("== Instructions for this run")
     print(instructions("role-common", **subs))
+    review = bool({"review", "review-plan"} & set(lower)) or st == "stale"
+    scope_text = grill_scope(role, scope, state) if role in GRILL_ROLES and not review else None
+    if scope_text:
+        print()
+        print(instructions("grilling", grill_scope=scope_text))
+    print()
+    print(instructions("self-grill", **subs))
     if cr:
         print()
         print(instructions("change-request", **subs))
-    if {"review", "review-plan"} & set(lower) or st == "stale":
+    if review:
         print()
         if st == "stale" and "review" not in lower:
             print(f"(Review mode because '{phase}' is stale.)")
@@ -1345,9 +1488,12 @@ def cmd_approve(phase: str, scope) -> None:
         # main architecture is approved (it is a dependency), so its current file is the approved one
         rec["base_contract_sha256"] = sha(main_contract) if main_contract.exists() else None
     stamp_versions(phase, scope, state, rec)
+    docs = phase_concerns(phase, scope, state)
+    rec["open_concerns"] = sum(len(c or []) for _, c in docs)
     records(state, scope)[phase] = rec
     save(state)
     print(f"APPROVED: {label(scope)} '{phase}' ({len(rec['files'])} files hashed, snapshot v{rec['snapshot']}).")
+    print_concerns(docs, "  Approved with")
     memo: dict = {}
     stale = [f"{label(s)} {p}" for s in [MAIN, *state.get("changes", {})]
              for p in DOC_PHASES
@@ -1576,6 +1722,8 @@ def main(argv: list[str]) -> None:
         cmd_labels(pos)
     elif cmd == "setup":  # human-only: limits, phone, watcher (the /factory:setup skill)
         cmd_setup(pos)
+    elif cmd == "concerns":  # a document's concerns for the approver; --alert sends the phone hand-off
+        cmd_concerns(argv[1:])
     elif cmd == "context":  # one injection per role skill: gate, config, the instructions that apply
         cmd_context(pos[0] if pos else "", argv[2:])
     elif cmd == "decide":  # your go-aheads: OK / Hold from the phone or VS Code (see decide.py)

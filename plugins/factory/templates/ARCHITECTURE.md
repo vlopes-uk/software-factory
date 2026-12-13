@@ -96,3 +96,7 @@ See `openapi.yaml` (binding). Conventions: resource naming, pagination (`?page=&
 ## 14. Traceability
 | Story | Components | operationIds | Screens |
 | --- | --- | --- | --- |
+
+## 15. Concerns for the approver
+<At most 5, most important first: what was assumed or could not be settled, why it matters, and the decision suggested. Write "None." if there are none. `/factory:approve` and the phone hand-off list these.>
+- **<assumption or risk>**: <why it matters>. *Suggested:* <decision>.
