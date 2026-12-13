@@ -47,3 +47,7 @@ flowchart LR
 - [ ] Conforms to `openapi.yaml` and UI-SPEC
 - [ ] PR links its issue (`Closes #N`) and the story, and has passed QA review
 - [ ] A human merged it; it is deployed to dev
+
+## 6. Concerns for the approver
+<At most 5, most important first: what was assumed or could not be settled, why it matters, and the decision suggested. Write "None." if there are none. `/factory:approve` and the phone hand-off list these.>
+- **<assumption or risk>**: <why it matters>. *Suggested:* <decision>.

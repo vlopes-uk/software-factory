@@ -53,6 +53,10 @@
 ## 7. Sources
 - [Title](URL)
 
+## 8. Concerns for the approver
+<At most 5, most important first: what was assumed or could not be settled, why it matters, and the decision suggested. Write "None." if there are none. `/factory:approve` and the phone hand-off list these.>
+- **<assumption or risk>**: <why it matters>. *Suggested:* <decision>.
+
 ---
 
 **Chosen approach:** <A, B or C, plus one line why. Filled in after the human picks.>

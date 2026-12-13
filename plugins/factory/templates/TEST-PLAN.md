@@ -35,3 +35,7 @@ Only what can't be automated (real devices, screen readers, the product owner's 
 
 ## 6. Exit criteria for a release
 - All Must ACs pass; no open ❌ in QA reviews; NFR thresholds met; every manual check passed.
+
+## 7. Concerns for the approver
+<At most 5, most important first: what was assumed or could not be settled, why it matters, and the decision suggested. Write "None." if there are none. `/factory:approve` and the phone hand-off list these.>
+- **<assumption or risk>**: <why it matters>. *Suggested:* <decision>.

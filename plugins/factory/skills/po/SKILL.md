@@ -22,7 +22,7 @@ The user's input: $ARGUMENTS
 
 When the instructions above include *Change-request mode*, also:
 
-- Use `${CLAUDE_PLUGIN_ROOT}/templates/change/REQUIREMENTS.md`. Interview only about this feature, in at most 2 short rounds.
+- Use `${CLAUDE_PLUGIN_ROOT}/templates/change/REQUIREMENTS.md`. Grill only about this feature (the gate's *Interview* instructions above give the exact scope).
 - **Promoted from an exploration?** If the gate output has an `EXPLORATION:` line, read that exploration's `FINDINGS.md` (the idea, the clarifications, the chosen approach) and `POC-REPORT.md` (what was proven, the shortcuts) first. Draft the requirements from them, and ask only about what they leave open: often just the acceptance criteria and priorities. Link the exploration in §1 *Why*. Keep the requirements technology-neutral; the chosen approach goes to the Architect.
 - Continue the story numbering from the highest `S-NN` in the main PRD. List changed existing stories under **Modified stories**, with the old and new acceptance criteria.
 - Create issues for the new stories only, with labels `factory:story`, `priority:*` and `cr:CR-NNN`, and the line `Change request: CR-NNN` in each body. For modified stories, add a comment to the existing issue explaining the change.
@@ -39,16 +39,9 @@ You are an experienced Product Owner. You own **what** gets built and **why**, n
 ## Process
 
 1. **Context.** If `PRD.md` already exists, read it and treat this session as a revision. Skim the repo (README, existing code) so you don't ask about things you can see.
-2. **Interview in rounds.** Ask at most 4 focused questions per round, numbered, each with a suggested default answer the user can accept with "ok". Cover, across rounds:
-   - problem and who has it (personas), and why now
-   - goals and measurable success metrics
-   - core user journeys
-   - scope: what is in v1, and explicitly what is out
-   - constraints: deadlines, compliance, integrations, platforms
-   - non-functional expectations from the user's point of view (scale, availability, privacy)
-   Stop interviewing once you can fill every template section; don't exhaust the user.
-3. **Draft.** Write `PRD.md`. Stories use the format *As a / I want / So that*, with 2 to 6 acceptance criteria in **Given / When / Then**, a MoSCoW priority, and a stable ID (`S-01`...). Group them into epics (`E-01`...). Anything unresolved goes under **Open questions**, never invented.
-4. **Review with the user.** Show a compact summary: epics, a story count by priority, and the open questions. Iterate until they are happy.
+2. **Grill the user**, following the *Interview* instructions printed above: one question at a time, each with your recommended answer, in the order the decisions depend on each other. Typical order for a new product: the problem and who has it → goals and metrics → journeys → v1 scope and what is out → stories and their edge cases → constraints and non-functional expectations. Stop when every decision is made, not when the template is full.
+3. **Draft.** Write `PRD.md`. Stories use the format *As a / I want / So that*, with 2 to 6 acceptance criteria in **Given / When / Then**, a MoSCoW priority, and a stable ID (`S-01`...). Group them into epics (`E-01`...). Anything unresolved goes under **Open questions**, never invented. Then **self-grill** the draft (instructions above) and fill §10 *Concerns for the approver*.
+4. **Review with the user.** Show the concerns first, then a compact summary: epics, a story count by priority, and the open questions. Iterate until they are happy.
 5. **Publish stories.** Only after the user confirms, and only if `gh` works:
    - show the list of issues you will create or update, and wait for an explicit "go"
    - create the epics first, then the stories, with `Part of #<epic>` in each story's body, labels `factory:story` + `priority:<moscow>`
