@@ -34,6 +34,9 @@ Blocks (exit 2, reason on stderr):
  11. merges: agents never run `gh pr merge` or merge through `gh api` (only `gate merge` may, by its rules
      and the mode) and never set the `factory/merge-review` status directly (only `gate merge-review record`,
      during the merge reviewer's timer, and `gate rebase` do).
+ 12. MCP tools in a factory product repo: only the factory's own servers (a localhost-only browser, two read-only docs
+     servers) and any the human allows in .factory/config.json "mcp" (see scripts/mcpguard.py). The "mcp" key, like
+     "autonomy", is the human's to change.
 Applies to the main session and to subagents alike.
 """
 import json
@@ -125,19 +128,27 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         keys = ["autonomy", "preset", *gate.AUTONOMY_KEYS, *gate.AUTONOMY_PRESETS]
         if tool == "Write":
             try:
-                new_auto = json.loads(inp.get("content") or "{}").get("autonomy")
-                cur = json.loads(gate.CONFIG.read_text(encoding="utf-8")).get("autonomy") if gate.CONFIG.exists() else None
+                new_cfg = json.loads(inp.get("content") or "{}")
+                cur_cfg = json.loads(gate.CONFIG.read_text(encoding="utf-8")) if gate.CONFIG.exists() else {}
+                new_auto, cur = new_cfg.get("autonomy"), cur_cfg.get("autonomy")
+                mcp_changed = new_cfg.get("mcp") != cur_cfg.get("mcp")
             except Exception:
-                new_auto, cur = None, None
+                new_auto, cur, mcp_changed = None, None, False
             if new_auto != cur and not (new_auto is None and cur is None):
                 block("Blocked: build autonomy is the human's decision. Ask the user to run "
                       "/factory:autonomy (preset or set) themselves.")
+            if mcp_changed:
+                block("Blocked: which MCP servers agents may use (\"mcp\" in .factory/config.json) is the human's "
+                      "decision. Ask the user to edit it themselves.")
         else:
             edits = inp.get("edits") or [inp]
             text = " ".join(str(e.get("old_string", "")) + " " + str(e.get("new_string", "")) for e in edits)
             if any(k in text for k in keys):
                 block("Blocked: build autonomy is the human's decision. Ask the user to run "
                       "/factory:autonomy themselves.")
+            if re.search(r'"mcp"\s*:', text):
+                block("Blocked: which MCP servers agents may use (\"mcp\" in .factory/config.json) is the human's "
+                      "decision. Ask the user to edit it themselves.")
     if gate and state:
         hit = gate.path_scope_phase(path, state)
         if hit:
@@ -145,6 +156,16 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         why = gate.exploration_write_blocker(path, state)
         if why:
             block("Blocked by factory gate: " + why)
+
+if tool.startswith("mcp__") and gate and state:
+    import mcpguard
+    try:
+        allow = (json.loads(gate.CONFIG.read_text(encoding="utf-8")).get("mcp") or {}).get("allow") or []
+    except Exception:
+        allow = []
+    why = mcpguard.check(tool, inp, gate.ROOT, allow if isinstance(allow, list) else [])
+    if why:
+        block(why)
 
 if tool == "Bash":
     cmd = str(inp.get("command", ""))

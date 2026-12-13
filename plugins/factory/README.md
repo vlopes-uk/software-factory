@@ -78,6 +78,21 @@ cd ~/code/myapp-product && claude
 
 `gate.py tasks` reads the task issues, their `Depends on` links, open PRs and story priorities from GitHub, and the build gates from `.factory/`. It classifies every task as READY, WAITING (dependency open), IN-REVIEW (PR open), BLOCKED (developer asked a question), GATED (build phase closed for its scope) or DONE. Typed in a session, `next` and `story` show you the selection and start after your "go" (manual and assisted); autonomous starts straight away. In assisted mode the watcher also offers ready tasks on your phone (OK / Hold). `/factory:status` includes the same task overview.
 
+## MCP: a browser for the visual check, and current docs
+
+The plugin brings three MCP servers (`.mcp.json`). GitHub stays on `gh` and the gate's scripts, which cost no tokens.
+
+| Server | For | Who uses it |
+| --- | --- | --- |
+| `playwright` (Playwright MCP, headless, pinned) | the **visual check**: screenshots of the screens a web task changed, compared with the wireframes | the FE developer, and QA on full reviews |
+| `mslearn` (Microsoft Learn) | current .NET 10, ASP.NET Core, EF Core, Azure and Bicep docs | BE developer, Architect, Explorer, only when unsure |
+| `context7` | current docs for React 19, Vite, TanStack Query, MSW, Vitest, xUnit and other libraries | developers, Architect, Explorer, only when unsure |
+
+- **Visual check.** When a web task names `SCR-NN` screens, `gate prompt dev` adds the screens, their wireframes, a screenshot folder and a port. The developer starts the app with mocks (`gate screens serve`), screenshots each UI-SPEC state at 390 and 1280 px, compares them with the wireframes (layout, components, states and copy, not pixels), fixes what differs, for at most 3 rounds, and adds a *Visual check* table to the PR. QA takes its own screenshots on full reviews; a missing region, component or state, overflow or horizontal scrolling is ❌. Screenshots stay on the machine in `<product repo>/.factory-screens/`, never committed.
+- **States need `window.__msw`.** The dev build exposes the MSW worker when `VITE_API_MOCKS=1` (stack profile), so agents can show the empty, loading and error states. **Existing web repos:** add it once (a small task in `src/mocks/browser.ts`); until then the check covers the default state only and says so.
+- **Locked down by the hook.** In a factory product repo, the browser may open only `localhost`/`127.0.0.1` and files in the product repo, and save files only under `.factory-screens/`. Any MCP server other than these three is refused, so no MCP tool can get around a rule (a GitHub server's merge tool, for example). You can allow more by name in `.factory/config.json`: `"mcp": {"allow": ["<server>"]}`; agents can't change that key.
+- **Setup.** Node LTS (for `npx`) and Chrome for the browser. For unattended runs, allow the three servers in the product repo's `.claude/settings.json` (`/factory:init` step 3); `/factory:setup check` says what's missing. Context7 works without a key, with rate limits.
+
 ## Token efficiency
 
 | Measure | How |

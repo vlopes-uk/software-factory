@@ -25,8 +25,11 @@ Run this from the **product repo**, the one that will hold the specs. It works b
 2. **GitHub.** `gh auth status`. For each repo in the config, check it exists (`gh repo view <repo>`). Offer to create any that are missing (`gh repo create <repo> --private`) and to clone `api` and `web` to their configured paths. Ask before creating anything.
 3. **Folder access.** Claude Code only sees the product repo by default. Add the code clones to the product repo's `.claude/settings.json`, merging with any existing content:
    ```json
-   { "permissions": { "additionalDirectories": ["<repos.api.path>", "<repos.web.path>"] } }
+   { "permissions": {
+       "additionalDirectories": ["<repos.api.path>", "<repos.web.path>"],
+       "allow": ["mcp__plugin_factory_playwright", "mcp__plugin_factory_mslearn", "mcp__plugin_factory_context7"] } }
    ```
+   The `allow` entries let unattended runs use the factory's MCP servers without stopping to ask: a headless browser that the hook keeps on localhost (the FE visual check) and two read-only docs servers. Any other MCP server is refused in the product repo unless the user lists it under `"mcp": {"allow": [...]}` in `.factory/config.json`. Also add `.factory-screens/` to the product repo's `.gitignore` (the gate creates that folder with its own `.gitignore` anyway).
    Then tell the user to restart Claude Code so the change takes effect. As a one-off alternative, they can run `claude --add-dir <api path> --add-dir <web path>`.
 4. **Labels.** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" labels ensure` creates every label the factory uses in **all three** repos (epics, stories, tasks, `be`/`fe`, priorities, `factory:blocked`, `qa:*`, `bug`, `severity:*`, `hotfix`, `hold`). Relay its one line.
 5. **Code repo guidance.** In each local code clone, offer to add a `CLAUDE.md` from `${CLAUDE_PLUGIN_ROOT}/templates/code-repo/CLAUDE.api.md` or `CLAUDE.web.md`, filling in the product repo name, and commit it on a branch with a PR. Don't scaffold application code here; that is task T-00 of the plan.
