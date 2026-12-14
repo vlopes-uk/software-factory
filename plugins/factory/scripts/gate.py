@@ -52,6 +52,8 @@ Usage:
                                           a document's "Concerns for the approver" (--alert: the phone hand-off)
   gate.py screens serve <worktree> <port> | stop <port> | dir <web|web-qa> <n>
                                           the FE visual check's dev server and screenshot folder (see screens.py)
+  gate.py bug lock <task> <worktree> <test file…> | check <repo> <pr> | locks | unlock <task> (human-only)
+                                          lock a bug fix's regression test once it fails (see testlock.py)
   gate.py prompt dev <task> [--mode fix|rebase|backport] | qa <pr> | merge-review <pr>
                                           the exact Agent prompt for a dispatch (see prompts.py)
   gate.py labels ensure [cr:CR-NNN <title>]
@@ -1745,6 +1747,9 @@ def main(argv: list[str]) -> None:
         cmd_labels(pos)
     elif cmd == "setup":  # human-only: limits, phone, watcher (the /factory:setup skill)
         cmd_setup(pos)
+    elif cmd == "bug":  # the locked regression test of a bug fix (see testlock.py)
+        import testlock
+        testlock.cmd(argv[1:])
     elif cmd == "screens":  # the FE visual check: dev server and screenshot folder (see screens.py)
         import screens
         screens.cmd(argv[1:])

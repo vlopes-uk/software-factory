@@ -65,6 +65,7 @@ Run `gh pr view <n> --repo <repo> --json comments,reviews,headRefOid` and look f
 In addition to the checks above:
 - **The regression test exists** and targets the reported symptom: it would catch this bug if it came back.
 - **It fails without the fix.** Check out the PR's test file(s) on top of the base branch in your QA worktree (`git checkout origin/<base> -- <src files>`, keeping the new test), run only the regression test and confirm it **fails**. Then restore the PR state and confirm it **passes**. Report both results.
+- **The test is locked and unchanged:** `cd <product repo> && bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" bug check <repo> <pr>`. `LOCK OK` ✅; `LOCK BROKEN` ❌ (the fix changed its own test); `LOCK NONE` ⚠️ (the developer didn't lock it: say so in the review).
 - **Root cause is explained** in the PR and matches the change. A symptom-only patch (for example, swallowing an exception) is ❌.
 - The issue's "Expected (per spec)" now holds.
 - If any of these fail, the verdict is **CHANGES REQUESTED**.

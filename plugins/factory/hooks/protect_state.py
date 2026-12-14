@@ -37,6 +37,9 @@ Blocks (exit 2, reason on stderr):
  12. MCP tools in a factory product repo: only the factory's own servers (a localhost-only browser, two read-only docs
      servers) and any the human allows in .factory/config.json "mcp" (see scripts/mcpguard.py). The "mcp" key, like
      "autonomy", is the human's to change.
+ 13. a bug fix's locked regression test (`gate bug lock`, .factory/test-locks.json): no edits to those files on the
+     fix branch, no writes to the lock file, and `gate bug unlock` is the human's. `gate merge` re-checks the
+     content, so an edit that slips past this hook still can't merge.
 Applies to the main session and to subagents alike.
 """
 import json
@@ -121,6 +124,20 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         block("Blocked: .factory/snapshots/ holds the approved versions used for reviews; "
               "only gate.py writes there.")
     norm = path.replace("\\", "/")
+    if norm.endswith(".factory/test-locks.json"):
+        block("Blocked: .factory/test-locks.json is written only by `gate bug lock`.")
+    if gate and state:
+        try:
+            import testlock
+            locked = testlock.locked_paths()
+        except Exception:
+            locked = []
+        for task, branch, rel_path in locked:
+            if norm.endswith("/" + rel_path) and branch and branch_of(
+                    f"cd {Path(norm).parent.as_posix()!r}", "") == branch:
+                block(f"Blocked: {rel_path} is the locked regression test of {task}. Fix the code, not the test. "
+                      "If the test itself is wrong, stop, comment on the issue and add factory:blocked; only "
+                      "the user can unlock it (`gate bug unlock`).")
     if norm.endswith(".factory/timelog.jsonl"):
         block("Blocked: .factory/timelog.jsonl is the factory's time record; only `gate time ...` "
               "writes it (start/stop/human).")
@@ -184,6 +201,27 @@ if tool == "Bash":
     # Human-only gate commands. Matched loosely: any command that mentions the gate (by any path, variable
     # or `python -c "import gate"`) together with a human-only subcommand word is refused.
     mentions_gate = re.search(r"(scripts[/\\]+gate\b|\bgate\.py\b|\bgate[\"']?\s|import\s+gate\b|from\s+gate\b)", cmd) is not None
+    if mentions_gate and re.search(r"\bbug\s+unlock\b", cmd):
+        block("Blocked: unlocking a regression test is the human's call. If the test is wrong, comment on the "
+              "issue, add factory:blocked and stop; the user runs `gate bug unlock <task>`.")
+    if "test-locks.json" in cmd and re.search(
+            r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\btouch\b|\brm\b|\btruncate\b|\bpython3?\b|\bperl\b|\bdd\b|\bgit\s+(checkout|restore|reset)\b", cmd) \
+            and not re.search(r"scripts[/\\\\]gate", cmd):
+        block("Blocked: .factory/test-locks.json is written only by `gate bug lock`.")
+    if gate and state:
+        try:
+            import testlock
+            locked = testlock.locked_paths()
+        except Exception:
+            locked = []
+        flat = cmd.replace("\\", "/")
+        for task, _branch, rel_path in locked:
+            q = re.escape(rel_path)
+            if re.search(rf">{{1,2}}\s*[\"']?[^\s\"'|;&]*{q}", flat) or re.search(
+                    rf"\b(sed\s+-i|perl\s+-[pi]\w*|tee|truncate|rm|cp|mv|dd|git\s+(checkout|restore|rm|mv|apply))\b"
+                    rf"[^|;&]*{q}", flat):
+                block(f"Blocked: {rel_path} is the locked regression test of {task}; it can't be changed from "
+                      "the shell either. Fix the code, not the test.")
     if mentions_gate and re.search(r"\bdecide\s+(ok|hold)\b", cmd):
         block("Blocked: an OK or Hold is the human's answer. Ask the user to tap it on the phone or run "
               "/factory:ok or /factory:hold.")

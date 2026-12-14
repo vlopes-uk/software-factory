@@ -145,6 +145,7 @@ Existing repos: run the "adopt conflict-free layout" task once per code repo (se
 
 **Fixing:**
 - The developer reproduces the bug, commits the failing test first, fixes the root cause, and explains it in the PR.
+- **The failing test is locked** as soon as it's committed (`gate bug lock`): the hook refuses edits to it on the fix branch, and `gate merge` refuses a PR whose copy differs (compared by content, so rebases are fine). If the test itself is wrong, the developer stops and asks you; only you unlock it (`gate bug unlock <task>`). QA checks the lock with `gate bug check`.
 - QA checks that the test fails on the base branch and passes on the PR.
 - A closed story with an open bug fix is reopened by the sync until the fix is merged.
 
