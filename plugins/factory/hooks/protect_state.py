@@ -40,6 +40,7 @@ Blocks (exit 2, reason on stderr):
  13. a bug fix's locked regression test (`gate bug lock`, .factory/test-locks.json): no edits to those files on the
      fix branch, no writes to the lock file, and `gate bug unlock` is the human's. `gate merge` re-checks the
      content, so an edit that slips past this hook still can't merge.
+ 14. the lessons records (.factory/lessons.jsonl, lessons-state.json): written only through `gate lessons`.
 Applies to the main session and to subagents alike.
 """
 import json
@@ -124,6 +125,8 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         block("Blocked: .factory/snapshots/ holds the approved versions used for reviews; "
               "only gate.py writes there.")
     norm = path.replace("\\", "/")
+    if re.search(r"\.factory/lessons(\.jsonl|-state\.json)$", norm):
+        block("Blocked: the lessons records are written only by `gate lessons record` and `gate lessons pr`.")
     if norm.endswith(".factory/test-locks.json"):
         block("Blocked: .factory/test-locks.json is written only by `gate bug lock`.")
     if gate and state:
@@ -204,6 +207,10 @@ if tool == "Bash":
     if mentions_gate and re.search(r"\bbug\s+unlock\b", cmd):
         block("Blocked: unlocking a regression test is the human's call. If the test is wrong, comment on the "
               "issue, add factory:blocked and stop; the user runs `gate bug unlock <task>`.")
+    if re.search(r"lessons(\.jsonl|-state\.json)", cmd) and re.search(
+            r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\btouch\b|\brm\b|\btruncate\b|\bpython3?\b|\bperl\b|\bdd\b|\bgit\s+(checkout|restore|reset)\b", cmd) \
+            and not re.search(r"scripts[/\\\\]gate", cmd):
+        block("Blocked: the lessons records are written only by `gate lessons record` and `gate lessons pr`.")
     if "test-locks.json" in cmd and re.search(
             r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\btouch\b|\brm\b|\btruncate\b|\bpython3?\b|\bperl\b|\bdd\b|\bgit\s+(checkout|restore|reset)\b", cmd) \
             and not re.search(r"scripts[/\\\\]gate", cmd):
