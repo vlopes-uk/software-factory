@@ -7,7 +7,7 @@
       "name": "factory",
       "source": "./plugins/factory",
       "description": "PO, Architect, UI Designer, BE/FE Devs and QA with human phase gates.",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "category": "development"
     }
   ]

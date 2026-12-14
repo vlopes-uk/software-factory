@@ -10,8 +10,8 @@
                        prints MERGED, MERGE QUEUED (GitHub merges once its required checks pass) or MERGE HOLD;
                        with `merge off` it asks you instead, like assisted
         Rules (the same for an auto-merge and for your OK): open, not a draft, base main; CI green on the head
-        commit; QA passed on that commit; not conflicting; no `hold` label; no deleted or skipped tests; main not
-        broken; size and sensitive paths as below. An auto-merge also needs the merge review's APPROVE for that
+        commit; QA passed on that commit; not conflicting; no `hold` label; no deleted or skipped tests; a bug
+        fix's locked regression test unchanged (gate bug lock); main not broken; size and sensitive paths as below. An auto-merge also needs the merge review's APPROVE for that
         commit; your OK replaces it.
         Size and sensitive paths with `merge_relaxed` on (the default; /factory:autonomy set merge_relaxed off
         restores the strict rules):
@@ -387,6 +387,13 @@ def reasons_for(repo: str, pr: int, view: dict, need_review: bool = True) -> lis
         if sens:
             r.append("sensitive: " + ", ".join(sens[:4]) + (" …" if len(sens) > 4 else ""))
     r += findings
+    import testlock
+    try:
+        bad = testlock.broken(repo, view)
+    except Exception as e:  # never merge on a check that couldn't run
+        bad = [f"couldn't check ({e})"]
+    if bad:
+        r.append("the locked regression test changed: " + ", ".join(bad[:3]))
     if notify.run_state().get("main_broken"):
         r.append("main is broken")
     return r
