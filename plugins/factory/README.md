@@ -93,6 +93,13 @@ The plugin brings three MCP servers (`.mcp.json`). GitHub stays on `gh` and the 
 - **Locked down by the hook.** In a factory product repo, the browser may open only `localhost`/`127.0.0.1` and files in the product repo, and save files only under `.factory-screens/`. Any MCP server other than these three is refused, so no MCP tool can get around a rule (a GitHub server's merge tool, for example). You can allow more by name in `.factory/config.json`: `"mcp": {"allow": ["<server>"]}`; agents can't change that key.
 - **Setup.** Node LTS (for `npx`) and Chrome for the browser. For unattended runs, allow the three servers in the product repo's `.claude/settings.json` (`/factory:init` step 3); `/factory:setup check` says what's missing. Context7 works without a key, with rate limits.
 
+## Lessons: mistakes QA finds twice go into CLAUDE.md
+
+- QA ends each required change with `lesson: <key>` when a rule in the code repo's `CLAUDE.md` would have prevented it (or `lesson: none` for a one-off), reusing the repo's known keys, which its prompt lists. It records each with `gate lessons record <repo> <pr> <key> "<the rule>"`.
+- When the same key turns up in a **second PR** in that repo, the watcher opens a `lessons:` PR (by script, no tokens) that adds one line per lesson under `## Things agents get wrong` in that repo's `CLAUDE.md`. More lessons while it's open go into the same PR. In manual mode it only tells you, once a day; `gate lessons pr` opens it on demand.
+- `CLAUDE.md` is always yours to merge. Closing the PR declines its lessons: those keys aren't proposed again. Past 15 lessons, the PR suggests pruning.
+- `gate lessons list` shows every key, its PRs and its status. The records (`.factory/lessons.jsonl`, `lessons-state.json`) are written only through the gate.
+
 ## Token efficiency
 
 | Measure | How |

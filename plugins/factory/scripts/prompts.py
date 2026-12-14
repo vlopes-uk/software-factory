@@ -200,6 +200,10 @@ def qa(ref: str, ci_line: str | None, full: bool = False) -> None:
         lines.append(f"> Hotfix PR: base `{base}`")
     if ci_line:
         lines.append(f"> CI: `{ci_line}`")
+    import lessons
+    known = lessons.by_key(repo)
+    lines.append("> Lesson keys already used in this repo (reuse one for the same mistake): "
+                 + (", ".join(sorted(known)[:30]) if known else "none yet"))
     if depth == "LIGHT":
         lines.append(f"> Review depth: light ({why})")
     elif kind == "web" and m:

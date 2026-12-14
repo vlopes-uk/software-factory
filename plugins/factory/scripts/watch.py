@@ -244,6 +244,25 @@ def check_merged(ws: dict) -> None:
         seen[repo] = sorted(known | {p["number"] for p in prs})[-50:]
 
 
+def check_lessons(ws: dict) -> None:
+    """Lessons QA found twice: open (or add to) the repo's lessons PR. Manual mode only tells you, once a day."""
+    import lessons
+    repos_due = lessons.due_repos()
+    if not repos_due:
+        return
+    eff, _ = gate.effective_autonomy(json.loads(gate.CONFIG.read_text(encoding="utf-8")))
+    if eff["preset"] == "manual":
+        today = limits.now_dt().date().isoformat()
+        if ws.get("lessons_told") != today:
+            notify.alert("approval", "Lessons are due for CLAUDE.md in " + ", ".join(repos_due)
+                         + ": run `gate lessons pr` when you want the PR.")
+            ws["lessons_told"] = today
+        return
+    for repo in repos_due:
+        out = lessons.open_pr(repo)
+        notify.emit("lessons", "📚 " + out)
+
+
 def check_blocked(ws: dict) -> None:
     for kind, repo in repos().items():
         issues = gh_json(["issue", "list", "--repo", repo, "--label", "factory:blocked", "--state", "open",
@@ -324,7 +343,8 @@ def morning_summary(ws: dict) -> None:
 def cmd_check() -> None:
     ws = limits.read_json(wstate_path())
     done = []
-    for name, fn in (("main", check_main), ("merged", check_merged), ("blocked", check_blocked), ("sweep", check_sweep)):
+    for name, fn in (("main", check_main), ("merged", check_merged), ("blocked", check_blocked), ("sweep", check_sweep),
+                     ("lessons", check_lessons)):
         try:
             fn(ws)
             done.append(name)

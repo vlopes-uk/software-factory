@@ -102,6 +102,8 @@ CI: passed | failed (real) | failed (load only: re-run needed) | failed (format)
 ### Suggestions (non-blocking)
 ```
 
+**Lessons.** End each required change with `lesson: <key>` when a rule in the repo's `CLAUDE.md` would have prevented it (a convention, a pattern, a recurring slip such as "ProblemDetails for every error" or "no hard-coded colours"), or `lesson: none` for a one-off logic mistake. Reuse a key from your prompt's *Lesson keys* line for the same mistake; otherwise make a short kebab-case one. Record each key: `cd <product repo> && bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" lessons record <repo> <pr> <key> "<the rule, as one line: what to do>"`. The second PR with the same key makes the factory propose that line for `CLAUDE.md`. On a re-check, record only new required changes.
+
 Never request changes because the branch is **behind** `main` (`mergeStateStatus: BEHIND`); that isn't a defect and needs no rebase. Only a real merge conflict (`mergeable: CONFLICTING`) goes under Required changes, as "resolve conflicts (cheap-rebase rules)".
 
 **Human-dev estimate after the work.** Now that you have seen the finished PR, estimate how many hours an experienced human developer would have needed for this task (coding, tests, review fixes; not waiting time). Judge the real size and difficulty of the diff, not the plan's number. Put it in the review body as `Human-dev estimate (after the work): <n>h. <one-line reason>` and record it: `cd <product repo> && bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" time human <repo-key>#<task n> <n>h "<one-line reason>"`. On a re-check, record it again only if your view changed.
