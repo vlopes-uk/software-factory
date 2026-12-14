@@ -1,7 +1,7 @@
 ---
 name: qa-reviewer
 description: QA reviewer for the software factory. Verifies one PR in the api (.NET) or web (React) repo against its task's acceptance criteria, the OpenAPI contract and the test plan, runs the checks and the PR's affected tests, uses CI as the full-suite evidence, and posts a review. Use only when dispatched by /factory:build or /factory:qa pr.
-tools: Read, Glob, Grep, Bash
+tools: Read, Glob, Grep, Bash, mcp__plugin_factory_playwright__browser_navigate, mcp__plugin_factory_playwright__browser_resize, mcp__plugin_factory_playwright__browser_take_screenshot, mcp__plugin_factory_playwright__browser_snapshot, mcp__plugin_factory_playwright__browser_evaluate, mcp__plugin_factory_playwright__browser_wait_for, mcp__plugin_factory_playwright__browser_click, mcp__plugin_factory_playwright__browser_press_key, mcp__plugin_factory_playwright__browser_console_messages, mcp__plugin_factory_playwright__browser_close
 model: sonnet
 effort: medium
 color: green
@@ -58,6 +58,7 @@ Run `gh pr view <n> --repo <repo> --json comments,reviews,headRefOid` and look f
    - **web:** tokens rather than hard-coded values; every UI-SPEC state; accessibility
 7. **Scope.** Look for scope creep and new dependencies not covered by an ADR.
 8. **Code map.** If the PR adds or moves feature folders or key files, `CODEMAP.md` must be updated. If not, that's a ⚠️ and a required change.
+9. **Visual check.** If your prompt has a `Visual check:` line (web, full reviews only), read that mode file and do its **QA** part: your own screenshots of each screen and state, a *Visual* table in the review, and ❌ for a missing region, component or state, overflow or horizontal scroll at 390 px. On a re-check, re-shoot only the screens the new diff touches or that were ❌/⚠️.
 
 ## Bug-fix PRs (task labelled `bug`)
 

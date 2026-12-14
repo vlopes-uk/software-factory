@@ -50,6 +50,8 @@ Usage:
                                           a role skill's context: gate, config and the instructions that apply
   gate.py concerns <phase> [--scope CR-NNN] [--alert] | concerns EXP-NNN [--alert]
                                           a document's "Concerns for the approver" (--alert: the phone hand-off)
+  gate.py screens serve <worktree> <port> | stop <port> | dir <web|web-qa> <n>
+                                          the FE visual check's dev server and screenshot folder (see screens.py)
   gate.py prompt dev <task> [--mode fix|rebase|backport] | qa <pr> | merge-review <pr>
                                           the exact Agent prompt for a dispatch (see prompts.py)
   gate.py labels ensure [cr:CR-NNN <title>]
@@ -1422,8 +1424,29 @@ def cmd_setup(args: list[str]) -> None:
         pid = watch.running_pid()
         print("  watcher: " + (f"running (pid {pid})" if pid else "not running") + ("; watching this product" if here
               else "; this product isn't registered: /factory:setup watcher"))
+        print("  mcp:     " + mcp_setup_line())
     else:
         print("Usage: /factory:setup [check | limits | phone <bot token> | phone test | watcher]")
+
+
+FACTORY_MCP = ("playwright", "mslearn", "context7")
+
+
+def mcp_setup_line() -> str:
+    """Whether the factory's MCP servers can start here and are allowed to run unattended."""
+    missing = []
+    if not shutil.which("npx"):
+        missing.append("npx not found (install Node LTS: Playwright MCP runs with npx)")
+    try:
+        allow = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")).get(
+            "permissions", {}).get("allow", [])
+    except (OSError, ValueError, AttributeError):
+        allow = []
+    need = [f"mcp__plugin_factory_{s}" for s in FACTORY_MCP if f"mcp__plugin_factory_{s}" not in allow]
+    if need:
+        missing.append("unattended runs would stop to ask: add " + ", ".join(f'"{n}"' for n in need)
+                       + ' to "permissions.allow" in .claude/settings.json (see /factory:init step 3)')
+    return "ready (playwright, mslearn, context7)" if not missing else "; ".join(missing)
 
 
 def approval_record(phase: str, scope, state: dict) -> dict:
@@ -1722,6 +1745,9 @@ def main(argv: list[str]) -> None:
         cmd_labels(pos)
     elif cmd == "setup":  # human-only: limits, phone, watcher (the /factory:setup skill)
         cmd_setup(pos)
+    elif cmd == "screens":  # the FE visual check: dev server and screenshot folder (see screens.py)
+        import screens
+        screens.cmd(argv[1:])
     elif cmd == "concerns":  # a document's concerns for the approver; --alert sends the phone hand-off
         cmd_concerns(argv[1:])
     elif cmd == "context":  # one injection per role skill: gate, config, the instructions that apply

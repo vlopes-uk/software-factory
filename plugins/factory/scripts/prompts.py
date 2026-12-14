@@ -17,6 +17,8 @@ What it works out, so no skill repeats it:
   - the hotfix base branch (`Hotfix: vX.Y.Z` at the top of the issue), which must exist on GitHub
   - the mode files the developer must read: bug (label `bug`), hotfix, rebase, backport
   - for QA: the task behind the PR (`Closes #N`), the review depth (light -> MODEL: haiku) and the CI line
+  - the visual check (web tasks that name SCR-NN screens; QA only on a full review): the screens, their wireframes,
+    the screenshot folder and the dev-server port, plus the visual mode file
   - for the merge review: the head commit, the size and the stricter-review reasons (over 300 changed lines
     or any stricter-review reason -> MODEL: opus)
 """
@@ -105,6 +107,23 @@ def stack() -> str:
     return (gate.PLUGIN_ROOT / "stack" / f"{cfg.get('stack', 'dotnet-react-azure')}.md").as_posix()
 
 
+def visual_lines(body: str, cr: str | None, n: int, who: str) -> list[str]:
+    """The visual-check lines for a web task that names screens (who: 'web' for the developer, 'web-qa' for QA)."""
+    import screens
+    ids = screens.screens_in(body)
+    if not ids:
+        return []
+    wf = screens.wireframes(ids, cr)
+    shots = screens.shots_dir(f"{who}-{n}")
+    rel = shots.relative_to(gate.ROOT).as_posix()
+    port = screens.port_for(n) + (1 if who == "web-qa" else 0)
+    return [f"> Visual check: screens {', '.join(ids)}. {mode_file('visual')}",
+            "> Wireframes: " + "; ".join(f"{i} → `{wf[i].resolve().as_posix()}`" if wf[i] else f"{i} → (none found)"
+                                         for i in ids),
+            f"> Screenshots: `{shots.resolve().as_posix()}` (pass the browser `filename` as `{rel}/<name>.png`); "
+            f"dev server port: {port}"]
+
+
 def emit(agent: str, task: str, lines: list[str], model: str | None = None) -> None:
     print(f"AGENT: {agent}")
     if model:
@@ -150,6 +169,8 @@ def dev(ref: str, mode: str, ci_lines: list[str], extra: list[str]) -> None:
         lines.append(f"> Base branch: `hotfix/{hot.group(1)}`")
     for m in modes:
         lines.append(f"> {mode_file(m)}")
+    if kind == "web" and mode in ("", "fix"):
+        lines += visual_lines(body, cr, n, "web")
     for c in ci_lines:
         lines.append(f"> CI failure: {c}")
     for e in extra:
@@ -181,6 +202,8 @@ def qa(ref: str, ci_line: str | None, full: bool = False) -> None:
         lines.append(f"> CI: `{ci_line}`")
     if depth == "LIGHT":
         lines.append(f"> Review depth: light ({why})")
+    elif kind == "web" and m:
+        lines += visual_lines(body, cr, int(m.group(1)), "web-qa")
     emit("factory:qa-reviewer", task or f"{repo}#?", lines, "haiku" if depth == "LIGHT" else None)
     if not task:
         print("NOTE: the PR body has no `Closes #N`, so QA time can't be recorded on its task.")

@@ -3,7 +3,7 @@ name: explore
 description: Explore an idea before it becomes a change request. Discuss feasibility and approaches (FINDINGS.md), build a functional proof of concept on spike branches, then promote it into a CR or reject it. `new <idea>`, `EXP-NNN`, `EXP-NNN poc [feedback]`, `EXP-NNN promote`, `EXP-NNN reject <why>`, `list`.
 disable-model-invocation: true
 argument-hint: "new <idea> | EXP-NNN [question] | EXP-NNN poc [feedback] | EXP-NNN promote | EXP-NNN reject <why> | list"
-allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(git -C *) Read Write Edit Glob Grep WebSearch WebFetch
+allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" *) Bash(git -C *) Read Write Edit Glob Grep WebSearch WebFetch mcp__plugin_factory_mslearn__microsoft_docs_search mcp__plugin_factory_mslearn__microsoft_docs_fetch mcp__plugin_factory_context7__resolve-library-id mcp__plugin_factory_context7__query-docs
 ---
 
 # Explore: $ARGUMENTS
@@ -55,7 +55,7 @@ You are a pragmatic senior solutions architect who knows the stack profile (name
 
    If there's no approved architecture yet, say that fit with the app can't be checked, and judge feasibility against the stack profile only.
 2. **Grill**, following the *Interview* instructions the gate printed (with `explore new` or above): one question at a time, each with your recommended answer, only about what the idea leaves open: the outcome the user wants, who uses it, hard constraints (budget, deadline, platforms, data), and what "good enough" looks like. Skip what the input already says.
-3. **Research.** Use WebSearch and WebFetch for current libraries, Azure services, limits and prices. Prefer official docs. Never state a version, limit or price from memory.
+3. **Research.** Use the Microsoft Learn tools for .NET and Azure, Context7 for libraries, and WebSearch and WebFetch for the rest (prices, comparisons). Prefer official docs. Never state a version, limit or price from memory.
 4. **Write `FINDINGS.md`** in the exploration folder from `${CLAUDE_PLUGIN_ROOT}/templates/explore/FINDINGS.md`. Leave `**Chosen approach:**` as the placeholder. **Self-grill** it (instructions printed by the gate) and fill §8 *Concerns for the approver*.
 5. **Present it in the chat, briefly:** the concerns first, then the feasibility verdict, a comparison table of the approaches, your recommendation, and what the PoC would prove. Ask the user which approach they want. Then keep discussing: update `FINDINGS.md` as answers come in, and add or drop approaches when the user asks.
 6. **When the user picks one,** fill in the last line: `**Chosen approach:** <letter, name, one line why>`. Hand off: "Review `FINDINGS.md`, then `/factory:approve EXP-NNN approach`. Then `/factory:explore EXP-NNN poc`." Also run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" concerns EXP-NNN --alert`: it lists the concerns and sends the phone alert that the approach is ready.
