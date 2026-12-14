@@ -36,6 +36,7 @@ All figures are in hours. Agent hours and your hours are never added together.
 | Your hours (manual QA) | your manual checks: estimate, spent, remaining, forecast |
 | Tasks table | every factory task and manual check: type, version, story, status, estimate, spent, remaining, forecast, deviation and re-estimates. Most urgent first (failed, blocked, in progress, ...) |
 | Burn-down | per day: agent and your hours remaining (solid) and spent (dashed) |
+| Factory health | is the factory getting better: lead time per phase, requirement changes after planning, first-pass CI, fix rounds, QA escalations, merge-review HOLDs, repeated lessons and the visual check's tokens (`gate health`) |
 
 **Filters** at the top: **Version** (each change request's version; `baseline` for the original cycle), **Status** and **Type** (Backend, Frontend, Bug, Manual QA). They apply to every panel. Each table column can also be filtered with the funnel on its header.
 

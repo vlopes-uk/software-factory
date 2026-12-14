@@ -266,7 +266,7 @@ if tool == "Bash":
     if re.search(r"\bgate(?:\.py)?[\"']?\s+(limits\s+resume|notify\s+(reply|setup)|watch\s+install)\b", cmd):
         block("Blocked: lifting a pause, answering as the user and the watcher/Telegram setup are the human's. "
               "Ask the user to do it (a pause lifts by itself at the reset).")
-    if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch|decisions)[^\s]*\.json", cmd) and re.search(
+    if re.search(r"\.factory[/\\](limits|run-state|notify|messages|watch|decisions|health)[^\s]*\.json", cmd) and re.search(
             r">|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i|\brm\b|\bpython3?\b|\bperl\b|\bjq\b", cmd):
         block("Blocked: the factory's limits, run state and Telegram files are written only by the gate.")
     if re.search(r"\bgh\s+pr\s+merge\b", cmd) or (re.search(r"\bgh\s+api\b", cmd) and (

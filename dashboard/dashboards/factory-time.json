@@ -533,6 +533,86 @@
           "mode": "multi"
         }
       }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Factory health",
+      "description": "Is the factory getting better? Lead time per phase, requirement changes after planning, first-pass CI, fix rounds, QA escalations, merge-review HOLDs, repeated lessons and the visual check's tokens. Event-based numbers cover the last 60 days; a number with too few samples says so. Not filtered by Version, Status or Type.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "factory-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "factory-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "queryText": "SELECT metric AS \"Metric\", CASE WHEN value IS NULL THEN '—' ELSE value || ' ' || unit END AS \"Value\",\n  samples AS \"Samples\", note AS \"Note\"\nFROM health\nWHERE product = '$product'\nORDER BY ord",
+          "rawQueryText": "SELECT metric AS \"Metric\", CASE WHEN value IS NULL THEN '—' ELSE value || ' ' || unit END AS \"Value\",\n  samples AS \"Samples\", note AS \"Note\"\nFROM health\nWHERE product = '$product'\nORDER BY ord"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Metric"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 320
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Samples"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "description": "Hours estimated by /factory:plan and /factory:qa vs measured. Agent hours and your manual-QA hours are kept apart. Data: `gate time export` (runs with /factory:status and /factory:build)."

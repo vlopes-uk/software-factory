@@ -784,7 +784,7 @@ def metrics_path() -> Path:
     return base / "factory.db"
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS tasks (
@@ -807,8 +807,10 @@ CREATE TABLE IF NOT EXISTS summary (
   agent_est_h REAL, agent_spent_h REAL, agent_remaining_h REAL, agent_forecast_h REAL,
   your_est_h REAL, your_spent_h REAL, your_remaining_h REAL, your_forecast_h REAL,
   est_human_h REAL, unestimated INTEGER, time INTEGER, agent_tokens INTEGER);
+CREATE TABLE IF NOT EXISTS health (
+  product TEXT, ord INTEGER, metric TEXT, value REAL, unit TEXT, samples INTEGER, note TEXT, time INTEGER);
 """
-OLD_TABLES = ("tasks", "stages", "burndown", "calibration", "calibration_history", "summary")
+OLD_TABLES = ("tasks", "stages", "burndown", "calibration", "calibration_history", "summary", "health")
 
 
 def versions() -> dict:
@@ -899,7 +901,7 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
             src.backup(con)
             src.close()
         _prepare(con)
-        for tbl in ("tasks", "stages", "burndown", "calibration", "summary"):
+        for tbl in ("tasks", "stages", "burndown", "calibration", "summary", "health"):
             con.execute(f"DELETE FROM {tbl} WHERE product = ?", (product,))
         for r in rows:
             dev = (r["actual"] - r["cur_agent"]) if (r["tracked"] and r["cur_agent"] and r["state"] == "closed") else None
@@ -931,6 +933,13 @@ def cmd_export(quiet: bool = False, model: dict | None = None) -> None:
                 t["est_human"], a["unestimated"] + y["unestimated"], epoch(now), a["tokens"] or None))
         for c, g in cal.items():
             con.execute("INSERT INTO calibration VALUES (?,?,?,?,?)", (product, c, g["n"], g["factor"], g["p80"]))
+        try:
+            import health
+            for h in health.collect(m):
+                con.execute("INSERT INTO health VALUES (?,?,?,?,?,?,?,?)", (
+                    product, h["ord"], h["metric"], h["value"], h["unit"], h["n"], h["note"], epoch(now)))
+        except Exception:  # health is extra: never lose the time export over it
+            pass
         con.commit()
         con.close()
         os.replace(tmp, dest)  # atomic: Grafana never sees a half-written file

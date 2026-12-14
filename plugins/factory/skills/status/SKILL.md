@@ -55,5 +55,11 @@ Two kinds of hours, never added together: **agent hours** (the factory's develop
 - **Open tasks already over their estimate**, if any.
 - If the report says `TIME UNAVAILABLE`, mention it in one line and skip the rest of this section. Mention the dashboard data refresh only if the output contains `EXPORT FAILED`.
 
-Close the section with: "Dashboard: `docker compose up -d` in the factory repo's `dashboard/` folder, then http://localhost:3000." Say it once; don't repeat the setup steps.
+## Factory health
+
+!`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate" health`
+
+In at most 3 lines: the numbers that stand out (a slow phase, low first-pass CI, many fix rounds, frequent merge-review HOLDs or QA escalations, lessons waiting for you), each with its sample count. Skip numbers marked "not enough data yet", and if all are, say so in one line. Don't list the whole table.
+
+Close the time section with: "Dashboard: `docker compose up -d` in the factory repo's `dashboard/` folder, then http://localhost:3000." Say it once; don't repeat the setup steps.
 
