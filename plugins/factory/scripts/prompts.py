@@ -170,7 +170,11 @@ def dev(ref: str, mode: str, ci_lines: list[str], extra: list[str]) -> None:
     for m in modes:
         lines.append(f"> {mode_file(m)}")
     if kind == "web" and mode in ("", "fix"):
-        lines += visual_lines(body, cr, n, "web")
+        vis = visual_lines(body, cr, n, "web")
+        if vis and mode == "":
+            import health
+            health.record("visual", task=f"{repo}#{n}".lower())
+        lines += vis
     for c in ci_lines:
         lines.append(f"> CI failure: {c}")
     for e in extra:
@@ -208,6 +212,8 @@ def qa(ref: str, ci_line: str | None, full: bool = False) -> None:
         lines.append(f"> Review depth: light ({why})")
     elif kind == "web" and m:
         lines += visual_lines(body, cr, int(m.group(1)), "web-qa")
+    import health
+    health.record("escalate" if full else "qa", task=task, pr=f"{repo}#{pr}", depth=depth)
     emit("factory:qa-reviewer", task or f"{repo}#?", lines, "haiku" if depth == "LIGHT" else None)
     if not task:
         print("NOTE: the PR body has no `Closes #N`, so QA time can't be recorded on its task.")

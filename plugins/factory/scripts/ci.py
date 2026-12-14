@@ -644,7 +644,20 @@ def cmd(args: list[str]) -> None:
         repo, pr = pos[0], int(pos[1].lstrip("#"))
         if sub == "wait":
             mw = args[args.index("--max-wait") + 1] if "--max-wait" in args and args.index("--max-wait") + 1 < len(args) else None
-            cmd_wait(repo, pr, parse_duration(mw, 540))
+            import io
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            try:
+                with redirect_stdout(buf):
+                    cmd_wait(repo, pr, parse_duration(mw, 540))
+            finally:
+                out = buf.getvalue()
+                sys.stdout.write(out)
+                m = re.match(r"CI (PASSED|REAL|FORMAT|LOAD) (\w+)", out)
+                if m:  # the verdicts that settle a commit, for the factory's health numbers
+                    import health
+                    full = resolve(repo)[0] if "/" not in repo else repo
+                    health.record("ci", repo=full, pr=pr, sha=m.group(2), verdict=m.group(1))
         else:
             cmd_fix_format(repo, pr)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as e:

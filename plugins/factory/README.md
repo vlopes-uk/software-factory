@@ -100,6 +100,23 @@ The plugin brings three MCP servers (`.mcp.json`). GitHub stays on `gh` and the 
 - `CLAUDE.md` is always yours to merge. Closing the PR declines its lessons: those keys aren't proposed again. Past 15 lessons, the PR suggests pruning.
 - `gate lessons list` shows every key, its PRs and its status. The records (`.factory/lessons.jsonl`, `lessons-state.json`) are written only through the gate.
 
+## Factory health
+
+`gate health` (and a section of `/factory:status`, and a *Factory health* table in the Grafana dashboard) answers "is the factory getting better?", by script with no tokens:
+
+| Number | From |
+| --- | --- |
+| Lead time per phase (first committed draft → approval, median) | git history and the approvals |
+| Requirement changes after planning was approved | git history of the PRD / REQUIREMENTS |
+| First-pass CI (share of PRs whose first verdict passed) | `gate ci wait` verdicts |
+| Fix rounds per finished task, and tasks with none | the timelog |
+| QA escalations (light reviews escalated to full) | `gate prompt qa` |
+| Merge-review HOLDs | the merge-review records |
+| Repeated lessons, and whether they're due, proposed, merged or declined | `gate lessons` |
+| Visual check: tokens per screen task vs other web tasks | the visual-check prompts and the timelog |
+
+Event-based numbers cover the last 60 days, and one with fewer than 3 samples says "not enough data yet" instead of guessing. The few events nothing else kept (CI verdicts, QA prompts, escalations, visual checks) go to `~/.factory/health-<product>.jsonl`, written only by the gate; they start counting from this version.
+
 ## Token efficiency
 
 | Measure | How |

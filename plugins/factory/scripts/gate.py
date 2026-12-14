@@ -56,6 +56,7 @@ Usage:
                                           lock a bug fix's regression test once it fails (see testlock.py)
   gate.py lessons record <repo> <pr> <key> <lesson…> | keys <repo> | list | pr [<repo>]
                                           mistakes QA finds twice become CLAUDE.md lines (see lessons.py)
+  gate.py health [--export]               factory health numbers: lead times, first-pass CI, fix rounds, … (health.py)
   gate.py prompt dev <task> [--mode fix|rebase|backport] | qa <pr> | merge-review <pr>
                                           the exact Agent prompt for a dispatch (see prompts.py)
   gate.py labels ensure [cr:CR-NNN <title>]
@@ -1749,6 +1750,9 @@ def main(argv: list[str]) -> None:
         cmd_labels(pos)
     elif cmd == "setup":  # human-only: limits, phone, watcher (the /factory:setup skill)
         cmd_setup(pos)
+    elif cmd == "health":  # is the factory getting better? (see health.py)
+        import health
+        health.cmd(argv[1:])
     elif cmd == "lessons":  # QA's repeated findings become CLAUDE.md lines (see lessons.py)
         import lessons
         lessons.cmd(argv[1:])
