@@ -1,4 +1,5 @@
 """Run: python3 -m pytest plugins/factory/tests -q  (or python3 test_gate.py)"""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import subprocess
 import sys
@@ -16,12 +17,13 @@ _os.environ["FACTORY_TG_FIXTURE"] = str(Path(_ISO) / "tg.jsonl")
 
 
 def run(repo, *args):
-    p = subprocess.run([sys.executable, str(GATE), *args], cwd=repo, capture_output=True, text=True)
+    p = subprocess.run([sys.executable, str(GATE), *args], cwd=repo, capture_output=True, text=True, env=isolate.env())
     return p.returncode, p.stdout
 
 
 def hook(event):
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True)
+    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True,
+                       env=isolate.env())
     return p.returncode
 
 
@@ -467,7 +469,7 @@ def test_windows_python_launcher_and_encoding():
         Path(repo, "docs/factory/01-requirements/PRD.md").write_text("Paciente: marcação ✓ e pagamento €\n", encoding="utf-8")
         time.sleep(1.05)
         g("approve", "requirements")
-        cp1252 = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        cp1252 = isolate.env(PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
         r = subprocess.run([sys.executable, str(GATE), "review", "architecture"], cwd=repo,
                            capture_output=True, env=cp1252)
         assert r.returncode == 0 and b"Traceback" not in r.stderr, r.stderr
@@ -476,6 +478,27 @@ def test_windows_python_launcher_and_encoding():
     # hook catches approvals through the wrapper too
     assert hook({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" approve planning'}}) == 2
     assert hook({"tool_name": "Bash", "tool_input": {"command": 'bash "/p/scripts/gate" check build'}}) == 0
+
+
+def test_helpers_ignore_a_session_project_dir():
+    # A Claude Code session sets CLAUDE_PROJECT_DIR to the live product; gate.repo_root() prefers it over the cwd.
+    with tempfile.TemporaryDirectory() as dummy, tempfile.TemporaryDirectory() as repo:
+        (Path(dummy) / ".factory").mkdir()
+        before = sorted(p.name for p in Path(dummy).rglob("*"))
+        saved = _os.environ.get("CLAUDE_PROJECT_DIR")
+        _os.environ["CLAUDE_PROJECT_DIR"] = dummy
+        try:
+            assert "CLAUDE_PROJECT_DIR" not in isolate.env() and isolate.env(X="1")["X"] == "1"
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            run(repo, "init")
+            assert (Path(repo) / ".factory/config.json").exists()
+            assert run(repo, "config", "--brief")[1].startswith("CONFIG {")
+        finally:
+            if saved is None:
+                _os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                _os.environ["CLAUDE_PROJECT_DIR"] = saved
+        assert sorted(p.name for p in Path(dummy).rglob("*")) == before   # the "real" product is untouched
 
 
 def test_task_selection_next_and_story():
@@ -516,7 +539,7 @@ def test_task_selection_next_and_story():
         }
         fx = Path(repo) / "fixture.json"
         fx.write_text(json.dumps(fixture))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(fx))
         T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
                                       capture_output=True, text=True, env=env).stdout
 
@@ -545,7 +568,7 @@ def test_task_selection_next_and_story():
         assert T("plan", "next", "").startswith("NEXT: api#12")
         assert "DISPATCH" in T("plan", "story", "S-02")
         # gh unavailable -> graceful message, no traceback
-        bad = dict(os.environ, PATH="/nonexistent")
+        bad = isolate.env(PATH="/nonexistent")
         r = subprocess.run([sys.executable, str(GATE), "tasks", "next"], cwd=repo, capture_output=True, text=True, env=bad)
         assert "TASKS UNAVAILABLE" in r.stdout and "Traceback" not in r.stderr, r
 
@@ -579,7 +602,7 @@ def test_story_and_epic_sync():
             "prs": {}}
         f = Path(repo) / "fx.json"
         f.write_text(json.dumps(fx))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(f))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(f))
         T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
                                       capture_output=True, text=True, env=env).stdout
         out = T("sync")
@@ -685,7 +708,7 @@ def test_bug_priority_ids_and_story_reopen():
             "prs": {}}
         f = Path(repo) / "fx.json"
         f.write_text(json.dumps(fx))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(f))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(f))
         T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
                                       capture_output=True, text=True, env=env).stdout
         out = T("next")
@@ -739,7 +762,7 @@ def test_hotfix_tasks_rank_first_skip_gate_and_wait_for_backport():
                 {"number": 78, "body": "Closes #30", "headRefName": "factory/30-x", "baseRefName": "hotfix/v1.3.9"}]}}
         f = Path(repo) / "fx.json"
         f.write_text(json.dumps(fx))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(f))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(f))
         T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
                                       capture_output=True, text=True, env=env).stdout
         out = T("next")
@@ -793,7 +816,7 @@ def test_spec_pack_extracts_only_referenced_specs():
                                         "labels": [{"name": "factory:task"}], "body": body}]}}
         f = Path(repo) / "fx.json"
         f.write_text(json.dumps(fx))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(f))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(f))
         out = subprocess.run([sys.executable, str(GATE), "spec", "api#12"], cwd=repo,
                              capture_output=True, text=True, env=env).stdout
         assert out.startswith("# Spec pack for me/bk-api#12"), out
@@ -979,7 +1002,7 @@ def test_qa_triage_and_brief_outputs():
         cfgp.write_text(json.dumps(cfg))
         fx = Path(repo) / "fx.json"
         fx.write_text(json.dumps({"pr_view": {"me/bk-api#31": f("src/Features/X/A.cs")}}))
-        env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(fx))
         T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
                                       capture_output=True, text=True, env=env).stdout
         assert T("triage", "api", "31").startswith("TRIAGE: LIGHT (small change (1 files, 12 lines))")
@@ -995,6 +1018,7 @@ def test_qa_triage_and_brief_outputs():
 
 
 if __name__ == "__main__":
+    test_helpers_ignore_a_session_project_dir()
     test_qa_triage_and_brief_outputs()
     test_spec_pack_extracts_only_referenced_specs()
     test_bug_priority_ids_and_story_reopen()

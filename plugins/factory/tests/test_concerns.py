@@ -1,4 +1,5 @@
 """Grilling interviews, self-grill and "Concerns for the approver" (SDLC playbook plan, phase 1)."""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import subprocess
 import sys

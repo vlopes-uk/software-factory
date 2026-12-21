@@ -1,4 +1,5 @@
 """Run: python3 -m pytest plugins/factory/tests -q  (or python3 test_watch.py)"""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import importlib
 import json
 import os
@@ -51,7 +52,7 @@ def ghcalls(tmp):
 
 def gate(tmp, env, *args):
     return subprocess.run([sys.executable, str(GATE), *args], cwd=tmp, capture_output=True, text=True,
-                          env=dict(os.environ, **env)).stdout
+                          env=isolate.env(**env)).stdout
 
 
 def load(env):

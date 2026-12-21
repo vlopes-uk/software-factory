@@ -21,6 +21,7 @@ os.environ.setdefault("GIT_AUTHOR_EMAIL", "tests@factory.invalid")
 os.environ.setdefault("GIT_COMMITTER_NAME", "factory-tests")
 os.environ.setdefault("GIT_COMMITTER_EMAIL", "tests@factory.invalid")
 sys.path.insert(0, str(HERE))
+import isolate  # noqa: E402,F401  never a real product, ~/.factory or Telegram
 
 
 def load(path: Path):

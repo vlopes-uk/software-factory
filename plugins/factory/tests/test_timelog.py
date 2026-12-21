@@ -1,4 +1,5 @@
 """Run: python3 -m pytest plugins/factory/tests -q  (or python3 test_timelog.py)"""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import os
 import sqlite3

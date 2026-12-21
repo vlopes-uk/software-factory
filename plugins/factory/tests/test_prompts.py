@@ -1,4 +1,5 @@
 """Run: python3 tests/run_all.py prompts  (gate context, gate prompt, gate labels, gate setup)"""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import os
 import subprocess

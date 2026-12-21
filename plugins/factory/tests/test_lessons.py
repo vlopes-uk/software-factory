@@ -1,4 +1,5 @@
 """QA's repeated findings become CLAUDE.md lines (phase 4): gate lessons record|keys|list|pr, the hook, the prompt."""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import subprocess
 import sys

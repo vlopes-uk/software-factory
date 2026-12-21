@@ -1,4 +1,5 @@
 """MCP: the hook's allowlist, the localhost-only browser, and the visual check's prompts and helpers (phase 2)."""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import os
 import subprocess

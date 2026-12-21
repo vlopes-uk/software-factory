@@ -1,4 +1,5 @@
 """Run: python3 -m pytest plugins/factory/tests -q  (or python3 test_ci.py)"""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import os
 import subprocess
@@ -43,7 +44,7 @@ def repo_with(fixture):
     cfgp.write_text(json.dumps(cfg))
     fx = Path(tmp) / "fx.json"
     fx.write_text(json.dumps({"gh": fixture}))
-    env = dict(os.environ, FACTORY_GH_FIXTURE=str(fx), FACTORY_CI_POLL="0", FACTORY_HOME=str(Path(tmp) / "fhome"),
+    env = isolate.env(FACTORY_GH_FIXTURE=str(fx), FACTORY_CI_POLL="0", FACTORY_HOME=str(Path(tmp) / "fhome"),
                FACTORY_TG_FIXTURE=str(Path(tmp) / "tg.jsonl"))
     return tmp, env
 
