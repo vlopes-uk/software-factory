@@ -1,4 +1,5 @@
 """Factory health numbers (phase 5): gate health, its events, the Grafana table."""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import os
 import sqlite3

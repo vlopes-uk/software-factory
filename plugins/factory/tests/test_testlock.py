@@ -1,4 +1,5 @@
 """The locked regression test of a bug fix (phase 3): gate bug lock|check|unlock, the hook and the merge rule."""
+import isolate  # noqa: F401  first: never a real product, ~/.factory or Telegram
 import json
 import subprocess
 import sys

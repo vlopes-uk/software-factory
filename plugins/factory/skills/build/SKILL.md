@@ -44,9 +44,9 @@ Follow the mode **exactly**: it's the human's decision. You never change it, nev
 
 ## Start
 
-- **`next`:** the selection shows `NEXT: <ref> …`. Present it in one or two lines (story, priority, what it does), plus the runners-up.
-  - `confirm_dispatch = true`: ask "Start `<ref>`? (go / pick another)" and wait.
-  - `confirm_dispatch = false`: say "Starting `<ref>`" and go on.
+- **`next`:** the selection shows `NEXT: <ref> …`. Present it in one or two lines (story, priority, what it does), plus the runners-up. Its `DISPATCH:` line lists the tasks to start together: `NEXT` plus ready runners-up, already capped at `max_parallel` and `max_tasks_per_run`.
+  - `confirm_dispatch = true`: ask **once** "Start `<refs on the DISPATCH line>`? (go / pick another)" and wait.
+  - `confirm_dispatch = false`: say "Starting `<refs>`" and start every task on the `DISPATCH:` line (each after its own limits check), side by side.
   - `NEXT: none ready`: explain why from the list and stop.
 - **`story S-NN`:** show the story's task table. A `DISPATCH:` line lists the ready tasks; say which are held back and why. Start at most `max_parallel` at once and queue the rest. With `confirm_dispatch = true`, ask **once** for "go" for the whole set. No `DISPATCH:` line: explain and stop.
 - **`<ref> [fix]`:** a single task; no confirmation (the user, or their OK on the phone, named it). If it isn't READY: IN-REVIEW → only with `fix`; WAITING → ask, noting that FE tasks may proceed against the MSW-mocked contract; BLOCKED or GATED → relay the reason and stop.
@@ -90,7 +90,7 @@ Separate tasks' chains can run in parallel, up to `max_parallel` developers at o
      - `MERGE HOLD: <reasons>`: ⚠️ **Needs you**, with those reasons. `MERGE UNAVAILABLE`: ⚠️ Needs you.
    - When several chains reach this step together, one PR at a time, lowest PR number first.
 6. **End state.** Exactly one of: ✅ Ready to merge, ❔ Waiting for your OK, 🔀 Merged / Queued, ⚠️ Needs you (send `… notify alert needs-you --task <owner/repo>#<issue> --pr <owner/repo>#<pr> "<the open issues, at most 3 lines>"` unless `gate merge` already sent it), ⛔ Blocked (a developer's question reaches the phone through the watcher; for a gate refusal send `… notify alert needs-you --task <owner/repo>#<issue> "<reason>"`), or ⏸ Paused (say where it stopped, for example "QA not run yet", and the reset time for a limits pause).
-7. **Continue** (only if `auto_continue` is true: autonomous). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, `… tasks plan next` and start its `NEXT:` task the same way, without asking. Tasks waiting on unmerged work don't show as ready, so the run stops naturally. In assisted mode the watcher asks the user about the next task after the run.
+7. **Continue** (only if `auto_continue` is true: autonomous). When a chain ends and fewer than `max_tasks_per_run` tasks have started in this run, `… tasks plan next` and top back up to `max_parallel` running chains: start tasks from its `DISPATCH:` line in order, skipping any already started in this run, the same way and without asking, until `max_parallel` chains run or `max_tasks_per_run` tasks have started. Tasks waiting on unmerged work don't show as ready, so the run stops naturally. In assisted mode the watcher asks the user about the next task after the run.
 
 ## Final report
 
