@@ -530,6 +530,13 @@ def test_task_selection_next_and_story():
         out = T("next")
         assert out.startswith("NEXT: api#12 T-02 (story S-02, must)"), out   # must before should, T order
         assert "web#20" in out and "api#11" in out                          # runners-up
+        assert "DISPATCH: api#12 web#20 api#11" in out, out                 # assisted: max_parallel 3
+        cfg["autonomy"] = {"preset": "autonomous", "max_parallel": 2}
+        (Path(repo) / ".factory/config.json").write_text(json.dumps(cfg))
+        assert "DISPATCH: api#12 web#20\n" in T("plan", "next", "")          # capped at max_parallel
+        cfg["autonomy"] = {"preset": "autonomous", "max_parallel": 3, "max_tasks_per_run": 1}
+        (Path(repo) / ".factory/config.json").write_text(json.dumps(cfg))
+        assert "DISPATCH: api#12\n" in T("next")                             # and at max_tasks_per_run
         out = T("story", "S-02")
         assert "STORY S-02: 2 ready of 4 tasks" in out, out
         assert "DISPATCH: api#12 web#20" in out

@@ -3,7 +3,9 @@
 
 Reads GitHub (via `gh`) and the local gate state. Run through the gate wrapper:
   bash scripts/gate tasks list                 every task with its status
-  bash scripts/gate tasks next                 the single next ready task (+ runners-up)
+  bash scripts/gate tasks next                 the single next ready task (+ runners-up), and a DISPATCH: line
+                                               of the ready tasks to start together (up to max_parallel and
+                                               max_tasks_per_run)
   bash scripts/gate tasks story S-03           the tasks of one story
   bash scripts/gate tasks plan <target> [x]    what /factory:build injects: dispatches on target
                                                (next | story S-NN | api#N | web#N | owner/repo#N)
@@ -249,7 +251,7 @@ def collect() -> dict:
             }
             tasks.append(task)
             by_ref[(repo, t["number"])] = task
-    return {"tasks": tasks, "by_ref": by_ref, "stories": stories, "epics": epics, "product": product}
+    return {"tasks": tasks, "by_ref": by_ref, "stories": stories, "epics": epics, "product": product, "cfg": cfg}
 
 
 def classify(data: dict) -> None:
@@ -457,6 +459,10 @@ def cmd(args: list[str]) -> None:
               f"{' ' + t['cr'] if t['cr'] else ''}")
         print(f"  {t['title']}")
         show(ready[1:4], "Runners-up (also ready):")
+        # Ready tasks have no open `Depends on`, so none waits on another: start them side by side, like a story.
+        eff, _ = gate.effective_autonomy(data["cfg"])
+        cap = max(1, min(int(eff["max_parallel"]), int(eff["max_tasks_per_run"])))
+        print("DISPATCH: " + " ".join(r["ref"] for r in ready[:cap]))
     elif sub == "story":
         sid = (args[1] if len(args) > 1 else "").upper()
         if not re.fullmatch(r"S-\d+", sid):
