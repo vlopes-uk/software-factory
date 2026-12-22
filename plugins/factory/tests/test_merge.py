@@ -182,6 +182,26 @@ def test_hold_reasons():
     assert "protect" in gate(tmp, env, "merge", "protect", "api").lower()
 
 
+def test_only_the_base_url_guard_skips_an_e2e_test():
+    g = base_gh()
+    g[DIFF] = ("diff --git a/e2e/board.spec.ts b/e2e/board.spec.ts\n"
+               "+  test.skip(!!process.env.BASE_URL, 'mock-only: needs MSW');\n"
+               "+  test.skip( !process.env.BASE_URL , 'live-only: needs a deployed api');\n")
+    tmp, env = repo(g, {"preset": "autonomous"})
+    review(tmp, env)
+    out = gate(tmp, env, "merge", "api", "31")
+    assert out.startswith("MERGED"), out
+    flagged = ["test.skip('x', () => {})", "test.skip()", "test.skip(true, 'r')", "test.skip(isMobile, 'r')",
+               "test.skip(!!process.env.CI, 'r')", "test.skip(!!process.env.BASE_URL, 'r'); test.skip()"]
+    g[DIFF] = "".join(f"diff --git a/e2e/s{i}.spec.ts b/e2e/s{i}.spec.ts\n+  {line};\n" for i, line in enumerate(flagged))
+    tmp, env = repo(g, {"preset": "autonomous"})
+    review(tmp, env)
+    out = gate(tmp, env, "merge", "api", "31")
+    assert out.startswith("MERGE HOLD"), out
+    for i, line in enumerate(flagged):
+        assert f"skips a test in e2e/s{i}.spec.ts" in out, (line, out)
+
+
 def git(cwd, *a):
     return subprocess.run(["git", *a], cwd=str(cwd), check=True, capture_output=True, text=True).stdout
 
