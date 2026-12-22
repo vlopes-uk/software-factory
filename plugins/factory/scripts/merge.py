@@ -77,6 +77,8 @@ REVIEWABLE = [
 SENSITIVE = HARD + REVIEWABLE  # merge_relaxed off: every one of them is yours
 TEST_FILE = re.compile(r"(\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/)")
 SKIP_ADDED = re.compile(r"^\+.*(\[(Fact|Theory)\([^)]*Skip\s*=|\[Ignore|\b(it|test|describe)\.(skip|fixme)\(|\bx(it|describe)\()")
+# The one allowed e2e skip: a mock-only (or live-only) test guarded on BASE_URL. Removed before SKIP_ADDED runs.
+BASE_URL_GUARD = re.compile(r"\b(test\.(skip|fixme)|it\.skip|describe\.skip)\(\s*!!?process\.env\.BASE_URL\s*,")
 # Lines that don't count toward the size with merge_relaxed on: tests, docs, translations, lockfiles, generated files.
 NOT_CODE = re.compile(r"(\.Tests?/|(^|/)tests?/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|(^|/)e2e/|\.md$|(^|/)docs?/|"
                       r"(^|/)locales?/|(^|/)i18n/|package-lock\.json$|pnpm-lock\.yaml$|yarn\.lock$|"
@@ -322,7 +324,7 @@ def scan_patch(repo: str, pr: int) -> tuple[list[str], list[str], list[str]]:
                 out.append(f"deletes test file {current}")
             if MIGRATION.search(current):
                 destructive.add(current)
-        elif SKIP_ADDED.search(line) and current:
+        elif SKIP_ADDED.search(BASE_URL_GUARD.sub("", line)) and current:
             out.append(f"skips a test in {current}")
         if current and MIGRATION_CODE.search(current) and line.startswith("+") and not line.startswith("+++"):
             if re.search(r"\bvoid\s+Up\s*\(", line):
