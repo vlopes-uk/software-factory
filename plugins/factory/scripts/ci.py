@@ -24,7 +24,7 @@ once, and fix formatting by script. Run through the gate wrapper:
   bash scripts/gate ci slot [--max-wait 9m]
         The CI slot limit: waits until fewer than `max_ci_runs` CI runs (default 2, set by you with
         /factory:autonomy set max_ci_runs N) are queued or running across the api and web repos, then
-        reserves a slot for 3 minutes (the time GitHub takes to show the new run) and prints
+        reserves a slot for up to 3 minutes (the time GitHub takes to show the new run) and prints
           CI SLOT FREE (<n>/<limit>)            push now
           CI SLOT BUSY (<n>/<limit>, waited Nm) still full: run it again; after 4 BUSY answers, push anyway
           CI SLOT UNKNOWN: <reason>             gh failed: push anyway
@@ -134,6 +134,8 @@ def parse_duration(text: str | None, default: int) -> int:
 
 ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
 RESERVE_S = 180
+SKEW_S = 5  # this PC's clock against GitHub's
+_held: list[float] = []  # the reservations this process made, for release()
 
 
 def _slot_file(name: str) -> Path:
@@ -171,19 +173,35 @@ def slot_limit(cfg: dict | None = None) -> tuple[int, str]:
 
 
 def active_runs(cfg: dict) -> int:
-    """CI runs queued or running in the api and web repos, plus slots reserved in the last 3 minutes."""
+    """CI runs queued or running in the api and web repos, plus the slots reserved in the last 3 minutes whose
+    run GitHub doesn't show yet (a run that has shown up is counted as a run, not as its reservation too)."""
     wf = (cfg.get("ci") or {}).get("slot_workflow", "ci.yml")
     n = 0
+    started = []
     for kind in ("api", "web"):
         repo = (cfg.get("repos", {}).get(kind) or {}).get("github")
         if not repo:
             continue
         runs = json.loads(gh(["run", "list", "--repo", repo, "--workflow", wf, "--limit", "30",
-                              "--json", "databaseId,status"]) or "[]")
+                              "--json", "databaseId,status,event,startedAt"]) or "[]")
         n += sum(1 for r in runs if str(r.get("status", "")).lower() in ACTIVE)
+        # startedAt, not createdAt: a re-run keeps its old createdAt. Slots are for PR runs: a merge's run on main
+        # never had one. A run that already ended used its slot too.
+        started += [_epoch(r.get("startedAt")) for r in runs if r.get("event") == "pull_request"]
     now = time.time()
-    n += sum(1 for t in _read("slots", []) if now - float(t) < RESERVE_S)
-    return n
+    waiting = sorted(float(t) for t in _read("slots", []) if now - float(t) < RESERVE_S)
+    for s in sorted(started):
+        if waiting and waiting[0] <= s + SKEW_S:
+            waiting.pop(0)
+    return n + len(waiting)
+
+
+def _epoch(iso) -> float:
+    import datetime as _dt
+    try:
+        return _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def reserve() -> None:
@@ -191,6 +209,18 @@ def reserve() -> None:
     keep = [t for t in _read("slots", []) if now - float(t) < RESERVE_S] + [now]
     try:
         _slot_file("slots").write_text(json.dumps(keep), encoding="utf-8")
+        _held.append(now)
+    except OSError:
+        pass
+
+
+def release() -> None:
+    """Gives back the slot this process reserved last: its push failed, so no CI run is coming."""
+    if not _held:  # slot_free() failed open: nothing was reserved
+        return
+    mine = _held.pop()
+    try:
+        _slot_file("slots").write_text(json.dumps([t for t in _read("slots", []) if t != mine]), encoding="utf-8")
     except OSError:
         pass
 
@@ -616,7 +646,11 @@ def cmd_fix_format(repo_arg: str, pr: int) -> None:
         poll = int(os.environ.get("FACTORY_CI_POLL", "60"))
         while not slot_free() and time.monotonic() - started + poll < budget:  # the push starts a CI run
             time.sleep(poll)
-        git(["push", "-q", "origin", f"HEAD:refs/heads/{branch}"], wt)
+        try:
+            git(["push", "-q", "origin", f"HEAD:refs/heads/{branch}"], wt)
+        except Exception:
+            release()
+            raise
         sha = git(["rev-parse", "--short", "HEAD"], wt).strip()
         print(f"FIX-FORMAT: pushed {sha} to {branch} ({len(changed)} file(s)). CI runs again: "
               f"`gate ci wait {repo} {pr}`.")
