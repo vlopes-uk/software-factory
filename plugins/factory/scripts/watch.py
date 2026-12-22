@@ -245,7 +245,8 @@ def check_merged(ws: dict) -> None:
 
 
 def check_lessons(ws: dict) -> None:
-    """Lessons QA found twice: open (or add to) the repo's lessons PR. Manual mode only tells you, once a day."""
+    """Lessons QA found twice: open (or add to) the repo's lessons PR. Manual mode only tells you, once a day.
+    Waiting for a CI slot is normal and stays quiet; any other result is told once, until it changes."""
     import lessons
     repos_due = lessons.due_repos()
     if not repos_due:
@@ -259,7 +260,14 @@ def check_lessons(ws: dict) -> None:
             ws["lessons_told"] = today
         return
     for repo in repos_due:
-        out = lessons.open_pr(repo)
+        try:
+            out = lessons.open_pr(repo)
+        except Exception as e:  # one repo's failure must not hide, or stop the other repo's PR
+            out = f"LESSONS FAILED in {repo}: {str(e)[:200]}"
+        told = ws.setdefault("lessons_out", {})
+        if out.startswith("LESSONS WAITING") or told.get(repo) == out:
+            continue
+        told[repo] = out
         notify.emit("lessons", "📚 " + out)
 
 

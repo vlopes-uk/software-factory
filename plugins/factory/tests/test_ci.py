@@ -146,7 +146,7 @@ def test_real_wins_over_load_and_errors_never_crash():
     assert p.returncode == 2
 
 
-RUNS = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status"
+RUNS = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status,event,startedAt"
 
 
 def slot(tmp, env, *extra):
@@ -181,6 +181,26 @@ def test_ci_slot_limits_runs_across_both_repos():
     assert slot(tmp, env).startswith("CI SLOT FREE (1/2)")
     tmp, env = repo_with({})                                           # gh fails: push anyway
     assert slot(tmp, env).startswith("CI SLOT UNKNOWN")
+
+
+def test_a_run_and_its_reservation_count_once():
+    import datetime as dt
+    import time
+
+    def count(ago, reserved_ago, status="in_progress", event="pull_request"):
+        now = time.time()
+        at = dt.datetime.fromtimestamp(now - ago, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run = {"databaseId": 1, "status": status, "event": event, "startedAt": at}
+        tmp, env = repo_with({RUNS.format("api"): [run], RUNS.format("web"): []})
+        fh = Path(env["FACTORY_HOME"])
+        fh.mkdir(parents=True, exist_ok=True)
+        (fh / "ci-slots-bk-product.json").write_text(json.dumps([now - a for a in reserved_ago]))
+        return slot(tmp, env, "--max-wait", "0s").split("(")[1][0]
+    assert count(45, [60]) == "1"                                       # the reserved run showed up
+    assert count(45, [60], status="completed") == "0"                   # ... and has already ended
+    assert count(600, [60]) == "2"                                      # an older run: the reserved one is still to come
+    assert count(45, [60, 30]) == "2"                                   # two reservations, one run so far
+    assert count(45, [60], event="push") == "2"                         # a merge's run on main isn't the reserved one
 
 
 def test_load_rerun_waits_for_a_slot_and_load_starts_the_cooldown():

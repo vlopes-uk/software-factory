@@ -76,6 +76,79 @@ def test_lessons_pr_is_opened_extended_and_declined():
     assert gate(tmp, env, "lessons", "pr").startswith("LESSONS: nothing due")    # never proposed again
 
 
+RUNS = "run list --repo me/bk-{} --workflow ci.yml --limit 30 --json databaseId,status,event,startedAt"
+
+
+def due_product(runs=()):
+    """A product with one due api lesson, a real clone and origin, and CI runs the slot check can read."""
+    tmp, env = product(gh={RUNS.format("api"): list(runs), RUNS.format("web"): []})
+    api, origin = tmp.parent / "bk-api", tmp.parent / "bk-api-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    (api / "CLAUDE.md").write_text("# Api\n")
+    git(api, "add", "-A")
+    git(api, "commit", "-q", "-m", "init")
+    git(api, "branch", "-M", "main")
+    git(api, "remote", "add", "origin", str(origin))
+    git(api, "push", "-q", "-u", "origin", "main")
+    for pr in (31, 34):
+        gate(tmp, env, "lessons", "record", "api", str(pr), "problemdetails-missing", "Return ProblemDetails.")
+    return tmp, env, api, origin
+
+
+def slots(env):
+    f = Path(env["FACTORY_HOME"]) / "ci-slots-bk-product.json"
+    return json.loads(f.read_text()) if f.exists() else []
+
+
+def test_lessons_pr_after_the_last_ones_branch_was_deleted():
+    tmp, env, api, origin = due_product()
+    git(api, "push", "-q", "origin", "main:factory/lessons")                     # the last lessons PR ...
+    git(api, "fetch", "-q", "origin")
+    git(origin, "update-ref", "-d", "refs/heads/factory/lessons")                # ... merged, its branch deleted
+    assert git(api, "rev-parse", "origin/factory/lessons")                       # the clone still remembers it
+    out = gate(tmp, env, "lessons", "pr", "api")
+    assert out.startswith(f"LESSONS PR {API}#99"), out
+    assert len(slots(env)) == 1                                                  # kept for the PR's CI run
+
+
+def test_a_failed_lessons_push_gives_its_slot_back():
+    tmp, env, _api, origin = due_product()
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho no >&2\nexit 1\n", newline="\n")
+    hook.chmod(0o755)
+    out = gate(tmp, env, "lessons", "pr", "api")
+    assert out.startswith("LESSONS FAILED: git push"), out
+    assert slots(env) == []
+
+
+def test_the_watcher_tells_a_lessons_result_once_and_waits_quietly():
+    import lessons
+    import watch
+    tmp, env, _api, _origin = due_product([{"databaseId": i, "status": "queued"} for i in (1, 2)])
+    assert gate(tmp, env, "lessons", "pr", "api").startswith("LESSONS WAITING")
+    assert slots(env) == []
+    said, results = [], iter(["LESSONS WAITING: x", "bad", "LESSONS WAITING: x", "bad", "LESSONS PR a#9: k"])
+
+    def fake_pr(_repo):
+        r = next(results)
+        if r == "bad":
+            raise RuntimeError("git push: stale info")
+        return r
+    old = (lessons.due_repos, lessons.open_pr, watch.notify.emit, watch.gate.effective_autonomy, watch.gate.CONFIG)
+    lessons.due_repos, lessons.open_pr = (lambda: ["a"]), fake_pr
+    watch.notify.emit = lambda _t, text, **_k: said.append(text)
+    watch.gate.effective_autonomy = lambda _c: ({"preset": "autonomous"}, None)
+    watch.gate.CONFIG = tmp / ".factory/config.json"
+    try:
+        ws = {}
+        for _ in range(5):
+            watch.check_lessons(ws)
+    finally:
+        (lessons.due_repos, lessons.open_pr, watch.notify.emit, watch.gate.effective_autonomy,
+         watch.gate.CONFIG) = old
+    assert said == ["📚 LESSONS FAILED in a: git push: stale info", "📚 LESSONS PR a#9: k"], said
+
+
 def test_records_are_gate_only_and_qa_sees_the_keys():
     tmp, env = product({API: [{"number": 12, "title": "t", "body": "x", "labels": []}]},
                        {f"{API}#31": {"title": "t", "body": "Closes #12", "baseRefName": "main", "labels": [],

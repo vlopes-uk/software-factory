@@ -177,15 +177,14 @@ def open_pr(repo_arg: str) -> str:
     clone = (gate.ROOT / cfg["repos"][kind].get("path", "")).resolve()
     if not (clone / ".git").exists():
         return f"LESSONS FAILED: the {kind} clone {clone} is missing"
-    if not ci.slot_free():
-        return "LESSONS WAITING: no CI slot free; next cycle"
     git(clone, "fetch", "-q", "origin")
     wt = clone.parent / ".factory-worktrees" / f"lessons-{kind}"
     if wt.exists():
         git(clone, "worktree", "remove", "--force", str(wt), check=False)
-    base = f"origin/{BRANCH}" if current and git(clone, "ls-remote", "--heads", "origin", BRANCH, check=False) \
-        else "origin/main"
+    on_github = (git(clone, "ls-remote", "origin", f"refs/heads/{BRANCH}").split() or [""])[0]
+    base = f"origin/{BRANCH}" if current and on_github else "origin/main"
     git(clone, "worktree", "add", "-q", "-B", BRANCH, str(wt), base)
+    reserved = False
     try:
         f = wt / "CLAUDE.md"
         text = f.read_text(encoding="utf-8") if f.exists() else ""
@@ -195,7 +194,12 @@ def open_pr(repo_arg: str) -> str:
         f.write_text(new_text, encoding="utf-8", newline="\n")
         git(wt, "add", "CLAUDE.md")
         git(wt, "commit", "-q", "-m", "docs(claude): lessons from QA reviews (" + ", ".join(items) + ")")
-        git(wt, "push", "-q", "--force-with-lease", "-u", "origin", BRANCH)
+        if not ci.slot_free():  # last, so that only a real push takes a slot
+            return "LESSONS WAITING: no CI slot free; next cycle"
+        reserved = True
+        # The lease names what GitHub has now ("" = no such branch). Without it git compares with the clone's
+        # origin/factory/lessons, which outlives a merged PR's deleted branch: "stale info", refused every time.
+        git(wt, "push", "-q", f"--force-with-lease={BRANCH}:{on_github}", "-u", "origin", BRANCH)
         body = ("Mistakes QA found in more than one PR, as rules for the agents in `CLAUDE.md`:\n\n"
                 + "\n".join(f"- `{k}`: {v['text']} (PRs {', '.join('#' + str(p) for p in v['prs'])})"
                             for k, v in items.items())
@@ -209,7 +213,10 @@ def open_pr(repo_arg: str) -> str:
             url = gh(["pr", "create", "--repo", repo, "--base", "main", "--head", BRANCH, "--title",
                       "lessons: CLAUDE.md rules from QA reviews", "--body", body]).strip().splitlines()[-1]
             num = int(url.rstrip("/").rsplit("/", 1)[-1])
+        reserved = False  # its CI run uses the slot
     finally:
+        if reserved:
+            ci.release()
         git(clone, "worktree", "remove", "--force", str(wt), check=False)
     st = state()
     for k in items:
