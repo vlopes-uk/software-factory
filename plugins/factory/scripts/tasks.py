@@ -30,7 +30,8 @@ Status of a task (first match wins):
   ready       none of the above
 
 Ordering for `next`: hotfixes first, then story priority (must > should > could > none), then
-the plan order (T-number in the title), then the issue number.
+the plan order (T-number in the title), then the issue number. A task with no story priority of its
+own (a CR's contract sync) inherits the highest priority of the open tasks that depend on it.
 
 Testing: set FACTORY_GH_FIXTURE=<json> to replace gh with
   {"issues": {"owner/repo": [ {number,title,state,labels:[{name}],body} ]},
@@ -295,6 +296,37 @@ def classify(data: dict) -> None:
             t["status"], t["why"] = "waiting", "depends on " + ", ".join(open_deps)
         else:
             t["status"], t["why"] = "ready", ""
+    inherit_priority(data)
+
+
+def inherit_priority(data: dict) -> None:
+    """A task with no story priority of its own (a CR's contract sync, an ops step) takes the highest
+    priority of the open tasks that depend on it, directly or through other tasks, so it is not left
+    behind every prioritised task while the work it unblocks waits on it."""
+    dependents: dict[tuple, list[dict]] = {}
+    for t in data["tasks"]:
+        if t["state"] != "closed":
+            for dep in t["deps"]:
+                dependents.setdefault(dep, []).append(t)
+
+    def best(t: dict, seen: set) -> tuple[int, dict | None]:
+        top, via = PRIORITY.get(t["priority"], 3), t
+        for d in dependents.get((t["repo"], t["number"]), []):
+            key = (d["repo"], d["number"])
+            if key in seen:
+                continue
+            r, v = best(d, seen | {key})
+            if r < top:
+                top, via = r, v
+        return top, via
+
+    for t in data["tasks"]:
+        if t["state"] == "closed" or t["priority"] in PRIORITY or t.get("severity"):
+            continue
+        rank, via = best(t, {(t["repo"], t["number"])})
+        if rank < 3 and via is not t:
+            t["priority"] = next(p for p, r in PRIORITY.items() if r == rank)
+            t["priority_via"] = via["ref"]
 
 
 def sort_key(t: dict):
@@ -302,7 +334,9 @@ def sort_key(t: dict):
     rank = SEVERITY[t["severity"]] if t.get("severity") else PRIORITY.get(t["priority"], 3)
     if t.get("hotfix"):
         rank = -3
-    return (rank, 0 if t.get("severity") else 1, int(tnum[0]) if tnum else 9999, t["tid"], t["number"])
+    # within a rank, a blocker that inherited it goes first: the work that has the rank waits on it
+    return (rank, 0 if t.get("severity") else 1, 0 if t.get("priority_via") else 1,
+            int(tnum[0]) if tnum else 9999, t["tid"], t["number"])
 
 
 # ---------------------------------------------------------------- story / epic sync
@@ -384,7 +418,10 @@ def row(t: dict) -> str:
         (t["priority"] or "-").replace("priority:", "")
     if t.get("hotfix"):
         prio = "HOTFIX"
-    extra = f"  ({t['why']})" if t["why"] else ""
+    if t.get("priority_via"):
+        prio += "^"
+    why = t["why"] or (f"priority from {t['priority_via']}" if t.get("priority_via") else "")
+    extra = f"  ({why})" if why else ""
     cr = f" {t['cr']}" if t["cr"] else ""
     if t.get("hotfix"):
         cr += f" {t['hotfix']}"
@@ -452,7 +489,8 @@ def cmd(args: list[str]) -> None:
             return
         t = ready[0]
         level = (f"bug, {t['severity'].replace('severity:', '')}" if t.get("severity")
-                 else (t['priority'] or 'no priority').replace('priority:', ''))
+                 else (t['priority'] or 'no priority').replace('priority:', '')
+                 + (f", from {t['priority_via']}" if t.get("priority_via") else ""))
         if t.get("hotfix"):
             level = f"HOTFIX {t['hotfix']}, base hotfix/{t['hotfix']}"
         print(f"NEXT: {t['ref']} {t['tid']} (story {t['story'] or '-'}, {level})"
