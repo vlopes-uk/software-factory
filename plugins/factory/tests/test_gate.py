@@ -573,6 +573,53 @@ def test_task_selection_next_and_story():
         assert "TASKS UNAVAILABLE" in r.stdout and "Traceback" not in r.stderr, r
 
 
+def test_storyless_blocker_inherits_priority():
+    with tempfile.TemporaryDirectory() as repo:
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        run(repo, "init")
+        cfg = json.loads((Path(repo) / ".factory/config.json").read_text())
+        cfg["repos"]["product"]["github"] = "me/bk-product"
+        cfg["repos"]["api"]["github"] = "me/bk-api"
+        cfg["repos"]["web"]["github"] = "me/bk-web"
+        (Path(repo) / ".factory/config.json").write_text(json.dumps(cfg))
+        lab = lambda *n: [{"name": x} for x in n]
+        story = lambda num, sid, prio: {"number": num, "title": f"[{sid}] story", "state": "OPEN",
+                                         "labels": lab("factory:story", f"priority:{prio}"), "body": ""}
+        task = lambda num, tid, story_no=None, deps="": {
+            "number": num, "title": f"[{tid}] task {tid}", "state": "OPEN", "labels": lab("factory:task", "be"),
+            "body": (f"Implements me/bk-product#{story_no} (ACs: AC1)\n" if story_no else "")
+                    + (f"Depends on {deps}\n" if deps else "") + "### What\nstuff"}
+        fixture = {
+            "issues": {
+                "me/bk-product": [story(1, "S-01", "must"), story(2, "S-02", "could")],
+                "me/bk-api": [
+                    task(10, "T-01", 1),                                  # ready, must
+                    task(11, "T-02", 1),                                  # ready, must
+                    task(30, "T-CR001-01"),                               # no story: the sync
+                    task(31, "T-CR001-02", deps="me/bk-api#30"),          # no story, waits on the sync
+                    task(32, "T-CR001-03", 1, deps="me/bk-api#31"),       # must, two steps behind the sync
+                    task(40, "T-90"),                                     # no story, nothing waits: stays last
+                    task(41, "T-91", 2, deps="me/bk-api#40"),             # could waits on T-90
+                ],
+                "me/bk-web": [],
+            },
+            "prs": {"me/bk-api": [], "me/bk-web": []},
+        }
+        fx = Path(repo) / "fixture.json"
+        fx.write_text(json.dumps(fixture))
+        env = isolate.env(FACTORY_GH_FIXTURE=str(fx))
+        T = lambda *a: subprocess.run([sys.executable, str(GATE), "tasks", *a], cwd=repo,
+                                      capture_output=True, text=True, env=env).stdout
+        approve_all_main(repo)
+        out = T("next")
+        assert out.startswith("NEXT: api#30 T-CR001-01 (story -, must, from api#32)"), out
+        assert "DISPATCH: api#30 api#10 api#11" in out, out
+        listing = T("list")
+        assert "prio=must^" in listing and "priority from api#32" in listing, listing
+        row40 = next(l for l in listing.splitlines() if "api#40" in l)
+        assert "prio=could^" in row40, row40                                 # inherits could, not must
+
+
 def test_story_and_epic_sync():
     import os
     with tempfile.TemporaryDirectory() as repo:
