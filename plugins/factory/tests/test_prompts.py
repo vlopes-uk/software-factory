@@ -137,6 +137,22 @@ def test_labels_and_setup():
     assert h('bash "/p/scripts/gate" labels ensure') == 0 and h('bash "/p/scripts/gate" prompt dev api#1') == 0
     assert h('bash "/p/scripts/gate" notify alert approval "requirements is ready for /factory:approve requirements"') == 0
     assert h('bash "/p/scripts/gate" approve requirements') == 2
+    # prose that says "setup …" in a reason, an alert or a heredoc isn't `gate setup`
+    G = 'bash "/p/scripts/gate"'
+    assert h(f'{G} merge-review record me/bk-api 251 approve abc123 "setup writes CI_RUNNER to both repos"') == 0
+    assert h(f'{G} notify alert needs-you --task me/bk-api#1 "new product setup stops at CI_RUNNER"') == 0
+    assert h(f"{G} time stop me/bk-api#1 qa --result passed --reason 'setup stops without the variable'") == 0
+    assert h(f"gh pr review 7 --body-file - <<'EOF'\nsetup stops here\nEOF\n{G} time stop me/bk-api#1 qa --result passed") == 0
+    assert h(f'{G} notify alert needs-you "then run limits resume"') == 0
+    # ...but the real commands stay blocked however they're spelled
+    assert h('G=/p/scripts/gate; bash "$G" setup limits') == 2
+    assert h(f'{G} "setup" "phone"') == 2
+    assert h(f"{G} 'setup' limits") == 2
+    assert h(f'{G} limits resume') == 2 and h(f'{G} notify reply ok') == 2 and h(f'{G} watch install') == 2
+    # code run from a string keeps the whole-command check
+    assert h("bash -c 'bash /p/scripts/gate setup limits'") == 2
+    assert h("bash -c \"bash /p/scripts/gate 'setup limits'\"") == 2
+    assert h("sh - <<'EOF'\nbash /p/scripts/gate setup limits\nEOF") == 2
 
 
 if __name__ == "__main__":
