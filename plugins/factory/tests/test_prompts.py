@@ -162,6 +162,14 @@ def test_labels_and_setup():
     assert h("bash -c 'bash /p/scripts/gate setup limits'") == 2
     assert h("bash -c \"bash /p/scripts/gate 'setup limits'\"") == 2
     assert h("sh - <<'EOF'\nbash /p/scripts/gate setup limits\nEOF") == 2
+    # code that calls the gate with a list reads as the same words
+    assert h("python -c \"import gate; gate.main(['setup', 'limits'])\"") == 2
+    assert h('python3 - <<\'EOF\'\nimport gate\ngate.main(["setup","phone","1:abc"])\nEOF') == 2
+    assert h("python -c \"import gate; gate.main(['limits', 'resume'])\"") == 2
+    assert h("python -c \"import gate; gate.main(['decide', 'ok', 'api#1'])\"") == 2
+    assert h("python -c \"import gate; gate.main(['autonomy', 'set', 'merge=true'])\"") == 2
+    # and a list that only reads state still runs
+    assert h("python -c \"import gate; gate.main(['tasks', 'list'])\"") == 0
 
 
 if __name__ == "__main__":
