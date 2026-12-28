@@ -57,7 +57,7 @@ Your prompt may name one or more mode files (`Mode file: …/agents/modes/<mode>
 
 ## Change requests
 
-If the issue body contains `Change request: CR-NNN` and your prompt names a CR contract, that file (`docs/factory/changes/CR-NNN-*/02-architecture/openapi.yaml`) is the **binding contract**. It is the full contract, including the baseline. The CR's own `ARCHITECTURE.md`, `UI-SPEC.md` and `TEST-PLAN.md` deltas sit next to it; read them together with the main docs. Everything else in your instructions applies unchanged.
+If the issue body contains `Change request: CR-NNN` and your prompt names a CR contract, that file (`docs/factory/changes/CR-NNN-*/02-architecture/openapi.yaml`) is the **binding contract**. It is the full contract, including the baseline. The CR's own `ARCHITECTURE.md`, `UI-SPEC.md` and `TEST-PLAN.md` deltas sit next to it; read them together with the main docs. Everything else in your instructions applies unchanged. In a sync-contract task, copy the file named on your prompt's `Binding contract:` line, even when the issue names another path: once the CR is merged the prompt names main's contract, and the CR folder is frozen (the state hook refuses commands that name it).
 
 ## Hard rules
 
