@@ -134,6 +134,8 @@ def test_hook_blocks_writes_into_gated_phase():
         assert h({"tool_name": "Bash", "tool_input": {"command": "mkdir -p docs/factory/02-architecture && printf '# t' > docs/factory/02-architecture/ARCHITECTURE.md"}}) == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": "ls docs/factory/02-architecture"}}) == 0
         assert h({"tool_name": "Bash", "tool_input": {"command": "echo hi > notes.txt"}}) == 0
+        assert h({"tool_name": "Bash", "tool_input": {"command": "cp docs/factory/02-architecture/openapi.yaml contracts/"}}) == 0
+        assert h({"tool_name": "Bash", "tool_input": {"command": "cp x.md docs/factory/02-architecture/"}}) == 2
         write(repo, "docs/factory/01-requirements/PRD.md", "v1")
         run(repo, "approve", "requirements")
         assert h({"tool_name": "Write", "tool_input": {"file_path": arch}}) == 0
@@ -305,6 +307,31 @@ def test_hook_change_request_paths():
         assert h({"tool_name": "Write", "tool_input": {"file_path": f"{repo}/docs/factory/changes/CR-777-x/01-requirements/R.md"}}) == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": f"echo x > docs/factory/changes/{f}/02-architecture/A.md"}}) == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": f"echo x > docs/factory/changes/{f}/01-requirements/R.md"}}) == 0
+        # naming a gated CR folder isn't writing it: a copy's source, a commit message, a heredoc
+        arch = f"docs/factory/changes/{f}/02-architecture"
+        B = lambda c: h({"tool_name": "Bash", "tool_input": {"command": c}})
+        assert B(f"cp {arch}/openapi.yaml contracts/openapi.yaml") == 0
+        assert B(f"cp -f {arch}/openapi.yaml ../api/contracts/") == 0
+        assert B(f'git commit -m "copy {arch}/openapi.yaml" && sed -i s/a/b/ notes.txt') == 0
+        assert B(f"git commit -q -F - <<'EOF'\nfrom {arch}/openapi.yaml\nEOF\ncp a b") == 0
+        assert B(f"cat {arch}/A.md | tee out.md > /dev/null") == 0
+        # ...but writing it still is, however it's spelled
+        assert B(f"cp contracts/openapi.yaml {arch}/openapi.yaml") == 2
+        assert B(f"cp -t {arch} contracts/openapi.yaml") == 2
+        assert B(f"mv x.md {arch}/") == 2
+        assert B(f"sed -i s/a/b/ {arch}/A.md") == 2
+        assert B(f"cat a.md | tee {arch}/B.md") == 2
+        assert B(f"echo x >> {arch}/A.md") == 2
+        assert B(f"cat > {arch}/A.md <<'EOF'\nx\nEOF") == 2
+        assert B(f"mkdir -p {arch}/sub") == 2
+        assert B(f"rm {arch}/A.md") == 2
+        # commands the hook can't follow keep the whole-command check
+        assert B(f"python3 -c \"open('{arch}/A.md','w')\"") == 2
+        assert B(f'bash -c "cp x {arch}/A.md"') == 2
+        assert B(f"git checkout other -- {arch}/A.md && cp a b") == 2
+        assert B(f"find {arch} -name '*.md' -delete && cp a b") == 2
+        assert B(f"echo {arch}/A.md | xargs rm") == 2
+        assert B(f"cp 'unbalanced {arch}/A.md") == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": "python3 /p/scripts/gate.py approve merge CR-001"}}) == 2
         assert h({"tool_name": "Bash", "tool_input": {"command": "python3 /p/scripts/gate.py change new Payments"}}) == 0
         assert h({"tool_name": "Bash", "tool_input": {"command": "gh pr create --fill"}}) == 0   # main build open

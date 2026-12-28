@@ -45,6 +45,7 @@ Applies to the main session and to subagents alike.
 """
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,89 @@ def check_target(gate, state, phase, scope, how: str) -> None:
     if bl:
         block(f"Blocked by factory gate: cannot {how} {gate.label(scope)} '{phase}' artifacts yet: "
               + "; ".join(bl) + ". Ask the user to approve upstream phases.")
+
+
+_HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+_SEPARATOR = re.compile(r"^[;&|()]+$")
+_TARGET_ARGS = {"tee", "touch", "rm", "rmdir", "mkdir", "truncate", "chmod", "chown"}  # every path argument
+_DEST_ARG = {"cp", "mv", "install", "ln", "rsync"}                                     # the last one (or -t DIR)
+_OPAQUE = {"python", "python3", "py", "node", "perl", "ruby", "bash", "sh", "zsh", "dash", "pwsh",
+           "powershell", "cmd", "eval", "source", ".", "xargs", "parallel"}
+_GIT_WRITES = {"mv", "rm", "checkout", "restore", "apply", "am", "cherry-pick", "merge", "pull",
+               "reset", "stash", "revert", "rebase", "clean", "switch"}
+_WRAPPERS = {"sudo", "env", "command", "exec", "time", "nohup", "nice"}
+
+
+def write_targets(cmd: str) -> str:
+    """The paths a shell command can write, as text for the phase checks.
+
+    Naming a path is not writing it: a copy's source, a `git commit -m` message that quotes a folder
+    or a heredoc fed to a reader must not trip the gate. Redirections, the destination of cp/mv/
+    install/ln, the files of tee/touch/rm/mkdir/sed -i and dd's of= count. A command the hook cannot
+    follow (an interpreter or shell, xargs, find -exec/-delete, git subcommands that rewrite files)
+    falls back to the whole command, as before.
+    """
+    try:
+        lex = shlex.shlex(_HEREDOC.sub(r"\1", cmd), posix=True, punctuation_chars=";&|<>()")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:                      # unbalanced quotes: don't guess
+        return cmd
+    targets: list[str] = []
+    segment: list[str] = []
+    expect = None                           # "target" after > or >>, "skip" after < or <<
+
+    def flush() -> bool:
+        i = 0
+        while i < len(segment) and (re.match(r"^\w+=", segment[i]) or segment[i] in _WRAPPERS):
+            i += 1
+        if i >= len(segment):
+            return True
+        name = re.split(r"[/\\]", segment[i])[-1].lower()
+        name = re.sub(r"\.exe$", "", name)
+        args = segment[i + 1:]
+        plain = [a for a in args if not a.startswith("-")]
+        if name in _OPAQUE or re.fullmatch(r"python\d[\d.]*", name):
+            return False
+        if name == "find" and any(a in ("-exec", "-execdir", "-delete", "-ok", "-fprint") for a in args):
+            return False
+        if name == "git":
+            sub = next((a for a in args if not a.startswith("-")), "")
+            return sub not in _GIT_WRITES
+        if name in _TARGET_ARGS:
+            targets.extend(plain)
+        elif name in _DEST_ARG:
+            t = next((args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-t", "--target-directory")), None)
+            t = t or next((a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")), None)
+            if t or plain:
+                targets.append(t or plain[-1])
+        elif name == "sed" and any(a == "--in-place" or re.match(r"^-[a-zA-Z]*i", a) for a in args):
+            targets.extend(plain)
+        elif name == "dd":
+            targets.extend(a[3:] for a in args if a.startswith("of="))
+        elif name in ("curl", "wget"):
+            targets.extend(args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-o", "--output", "-O"))
+        return True
+
+    for tok in tokens:
+        if expect:
+            if expect == "target":
+                targets.append(tok)
+            expect = None
+            continue
+        if ">" in tok and set(tok) <= set("&|>"):       # >, >>, &>, >|, >&
+            expect = "target"
+        elif set(tok) <= set("<"):                       # <, <<, <<<
+            expect = "skip"
+        elif _SEPARATOR.match(tok):
+            if not flush():
+                return cmd
+            segment = []
+        else:
+            segment.append(tok)
+    if not flush():
+        return cmd
+    return " ".join(targets)
 
 
 def branch_of(cmd: str, cwd: str) -> str:
@@ -300,18 +384,21 @@ if tool == "Bash":
                            r"\bnode\b|\bperl\b|\bdd\b|\binstall\b|\bmkdir\b", cmd)
         if writes and not re.search(r"scripts[/\\\\]gate", cmd):
             cr_path = re.compile(r"changes/(CR-\d{3,}[^/\s'\"]*)/(0\d-[a-z-]+)")
-            # 1) change-request folders mentioned in the command
-            for folder, sub in cr_path.findall(cmd):
+            # only the paths the command can write: naming a folder (a copy's source, a commit
+            # message) isn't writing into it
+            tgt = write_targets(cmd).replace("\\", "/")
+            # 1) change-request folders written by the command
+            for folder, sub in cr_path.findall(tgt):
                 hit = gate.path_scope_phase(f"docs/factory/changes/{folder}/{sub}", state)
                 if hit:
                     check_target(gate, state, hit[0], hit[1], "shell-write")
-            # 2) exploration folders mentioned in the command
-            for folder, rest in re.findall(r"explorations/(EXP-\d{3,}[^/\s'\"]*)/?([^\s'\";&|>]*)", cmd):
+            # 2) exploration folders written by the command
+            for folder, rest in re.findall(r"explorations/(EXP-\d{3,}[^/\s'\"]*)/?([^\s'\";&|>]*)", tgt):
                 why = gate.exploration_write_blocker(f"docs/factory/explorations/{folder}/{rest}".rstrip("/"), state)
                 if why:
                     block("Blocked by factory gate: " + why)
-            # 3) main phase folders mentioned anywhere else in the command
-            rest = cr_path.sub(" ", cmd)
+            # 3) main phase folders written anywhere else
+            rest = cr_path.sub(" ", tgt)
             for phase in gate.DOC_PHASES:
                 if re.search(rf"\b{re.escape(gate.PHASES[phase]['dir'])}\b", rest):
                     check_target(gate, state, phase, gate.MAIN, "shell-write")
