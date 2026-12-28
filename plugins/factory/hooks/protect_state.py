@@ -344,7 +344,7 @@ if tool == "Bash":
                                    outside_free_text(cmd)):
         block("Blocked: lifting a pause, answering as the user and the machine setup are the human's. "
               "Ask the user to do it (/factory:setup, /factory:autonomy resume).")
-    if mentions_gate and re.search(r"\bapprove\b", cmd) and not re.search(
+    if mentions_gate and re.search(r"\bapprove\b", outside_free_text(cmd)) and not re.search(
             r"\bgit\s+commit\b|merge-review\s+record|\bnotify\s+(alert|event)\b", cmd):  # alerts may name the command
         block("Blocked: phase approval is a human gate. "
               "Ask the user to run /factory:approve ... themselves.")
