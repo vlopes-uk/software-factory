@@ -87,6 +87,27 @@ _GIT_WRITES = {"mv", "rm", "checkout", "restore", "apply", "am", "cherry-pick", 
 _WRAPPERS = {"sudo", "env", "command", "exec", "time", "nohup", "nice"}
 
 
+_RUNS_TEXT = re.compile(
+    r"\b(?:python[\d.]*|py|node|perl|ruby|bash|sh|zsh|dash|pwsh|powershell)(?:\.exe)?\b[^|;&\n]*?\s"
+    r"(?:-c|-e|--eval|-Command|-EncodedCommand)\b"
+    r"|\b(?:python[\d.]*|py|node|perl|ruby|bash|sh|zsh)(?:\.exe)?\s+(?:-\s+)?<<"
+    r"|\beval\b", re.I)
+
+
+def outside_free_text(cmd: str) -> str:
+    """The command without its free text: quoted arguments that hold spaces and heredoc bodies (a review,
+    a commit message, a time-log reason, an alert). Words there are prose, not gate subcommands, so a
+    reason that says "setup writes CI_RUNNER" doesn't read as `gate setup`. Quoted single words ("$G",
+    "setup") stay, unquoted. A command that runs code from a string (python -c, bash -c, eval, pwsh
+    -Command, a heredoc fed to an interpreter) is returned whole: its quoted text is code."""
+    if _RUNS_TEXT.search(cmd):
+        return cmd
+    s = _HEREDOC.sub(r"\1", cmd)
+    one_word = lambda m: m.group(1) if not re.search(r"\s", m.group(1)) else " "
+    s = re.sub(r'"((?:[^"\\]|\\.)*)"', one_word, s)
+    return re.sub(r"'([^']*)'", one_word, s)
+
+
 def write_targets(cmd: str) -> str:
     """The paths a shell command can write, as text for the phase checks.
 
@@ -319,7 +340,8 @@ if tool == "Bash":
     if mentions_gate and re.search(r"\bautonomy\s+(set|preset|resume|manual|assisted|autonomous)\b", cmd):
         block("Blocked: the mode, its settings and lifting a pause are the human's. Ask the user to run "
               "/factory:autonomy themselves.")
-    if mentions_gate and re.search(r"\b(limits\s+resume|notify\s+(reply|setup)|watch\s+install|setup\s+\w+)\b", cmd):
+    if mentions_gate and re.search(r"\b(limits\s+resume|notify\s+(reply|setup)|watch\s+install|setup\s+\w+)\b",
+                                   outside_free_text(cmd)):
         block("Blocked: lifting a pause, answering as the user and the machine setup are the human's. "
               "Ask the user to do it (/factory:setup, /factory:autonomy resume).")
     if mentions_gate and re.search(r"\bapprove\b", cmd) and not re.search(
