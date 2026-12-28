@@ -94,14 +94,24 @@ _RUNS_TEXT = re.compile(
     r"|\beval\b", re.I)
 
 
+_LIST_SEP = re.compile(r"[\"']\s*,\s*[\"']")
+
+
+def as_words(cmd: str) -> str:
+    """Code that calls the gate with a list (gate.main(['setup', 'limits'])) reads as `setup limits`:
+    the quote-comma-quote between list items becomes a space, so the subcommand rules see the words."""
+    return _LIST_SEP.sub(" ", cmd)
+
+
 def outside_free_text(cmd: str) -> str:
     """The command without its free text: quoted arguments that hold spaces and heredoc bodies (a review,
     a commit message, a time-log reason, an alert). Words there are prose, not gate subcommands, so a
     reason that says "setup writes CI_RUNNER" doesn't read as `gate setup`. Quoted single words ("$G",
     "setup") stay, unquoted. A command that runs code from a string (python -c, bash -c, eval, pwsh
-    -Command, a heredoc fed to an interpreter) is returned whole: its quoted text is code."""
+    -Command, a heredoc fed to an interpreter) is returned whole, list items read as words (as_words):
+    its quoted text is code."""
     if _RUNS_TEXT.search(cmd):
-        return cmd
+        return as_words(cmd)
     s = _HEREDOC.sub(r"\1", cmd)
     one_word = lambda m: m.group(1) if not re.search(r"\s", m.group(1)) else " "
     s = re.sub(r'"((?:[^"\\]|\\.)*)"', one_word, s)
@@ -334,10 +344,10 @@ if tool == "Bash":
                     rf"[^|;&]*{q}", flat):
                 block(f"Blocked: {rel_path} is the locked regression test of {task}; it can't be changed from "
                       "the shell either. Fix the code, not the test.")
-    if mentions_gate and re.search(r"\bdecide\s+(ok|hold)\b", cmd):
+    if mentions_gate and re.search(r"\bdecide\s+(ok|hold)\b", as_words(cmd)):
         block("Blocked: an OK or Hold is the human's answer. Ask the user to tap it on the phone or run "
               "/factory:ok or /factory:hold.")
-    if mentions_gate and re.search(r"\bautonomy\s+(set|preset|resume|manual|assisted|autonomous)\b", cmd):
+    if mentions_gate and re.search(r"\bautonomy\s+(set|preset|resume|manual|assisted|autonomous)\b", as_words(cmd)):
         block("Blocked: the mode, its settings and lifting a pause are the human's. Ask the user to run "
               "/factory:autonomy themselves.")
     if mentions_gate and re.search(r"\b(limits\s+resume|notify\s+(reply|setup)|watch\s+install|setup\s+\w+)\b",
