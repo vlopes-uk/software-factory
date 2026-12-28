@@ -149,6 +149,15 @@ def test_labels_and_setup():
     assert h(f'{G} "setup" "phone"') == 2
     assert h(f"{G} 'setup' limits") == 2
     assert h(f'{G} limits resume') == 2 and h(f'{G} notify reply ok') == 2 and h(f'{G} watch install') == 2
+    # prose that says "approve" next to a gate call isn't a phase approval
+    assert h(f'{G} time stop me/bk-api#1 qa --result changes && gh pr review 7 --body "I would approve this once TC-724 is covered"') == 0
+    assert h(f"gh pr review 7 --body-file - <<'EOF'\nApprove after the CODEMAP fix.\nEOF\n{G} time stop me/bk-api#1 qa --result changes") == 0
+    assert h(f"{G} notify alert needs-you --task me/bk-api#1 'waiting for you to approve the merge'") == 0
+    # ...but an approval stays blocked however it's spelled
+    assert h(f'{G} "approve" requirements') == 2
+    assert h('G=/p/scripts/gate; bash "$G" approve merge CR-001') == 2
+    assert h("bash -c 'bash /p/scripts/gate approve requirements'") == 2
+    assert h("python3 - <<'EOF'\nimport gate\ngate.main(['approve', 'requirements'])\nEOF") == 2
     # code run from a string keeps the whole-command check
     assert h("bash -c 'bash /p/scripts/gate setup limits'") == 2
     assert h("bash -c \"bash /p/scripts/gate 'setup limits'\"") == 2
